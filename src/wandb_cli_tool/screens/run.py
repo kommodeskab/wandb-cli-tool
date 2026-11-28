@@ -20,7 +20,7 @@ from .charts import ChartsPane
 from .config import ConfigPane
 from .copy import CopyOutcome, CopyProgressScreen, describe_copy
 from .dialogs import (
-    ConfirmDialog, DeleteChoice, DeleteRunsDialog, GroupDialog, RenameDialog, TagsDialog,
+    ConfirmDialog, DeleteChoice, DeleteRunsDialog, GroupDialog, NoteDialog, RenameDialog, TagsDialog,
 )
 from .files import FilesPane
 from .logs import LogsPane
@@ -29,8 +29,8 @@ if TYPE_CHECKING:
     from ..app import WandbCliApp
 
 CHARTS_ACTIONS = (
-    "new_panel",
     "add_chart",
+    "pin_item",
     "delete_item",
     "reset_layout",
     "cycle_focus",
@@ -58,8 +58,9 @@ class RunScreen(Screen):
         Binding("backspace", "delete_item", "Delete chart", show=False),
         Binding("o", "run_o", "Open in browser"),
         Binding("f", "run_f", "Follow"),
-        Binding("n", "new_panel", "New panel"),
+        Binding("n", "run_n", "Note"),
         Binding("a", "add_chart", "Add chart"),
+        Binding("p", "pin_item", "Pin"),
         Binding("d", "reset_layout", "Default layout"),
         Binding("tab", "cycle_focus(1)", "Next chart"),
         Binding("shift+tab", "cycle_focus(-1)", "Previous", show=False),
@@ -70,8 +71,7 @@ class RunScreen(Screen):
     RunScreen TabPane { height: 1fr; padding: 0; }
     #overview { height: 1fr; }
     #tags { padding: 1 1 0 1; }
-    #info { padding: 0 1; }
-    #info-wide { padding: 0 1 1 1; }
+    #info { padding: 0 1 1 1; }
     """
     app: "WandbCliApp"
 
@@ -97,7 +97,6 @@ class RunScreen(Screen):
                 with VerticalScroll(id="overview"):
                     yield Static("Tags: …", id="tags")
                     yield Static("", id="info")
-                    yield Static("", id="info-wide")
             with TabPane("Logs", id="logs-pane"):
                 yield LogsPane(self.ref, self.run_name, id="logs-view")
             with TabPane("Charts", id="charts-pane"):
@@ -185,21 +184,11 @@ class RunScreen(Screen):
 
         short, wide = summary_fields(self.info, self.meta)
         grid = Table.grid(padding=(0, 2))
-        for _ in range(4):
-            grid.add_column()
-        for i in range(0, len(short), 2):
-            row = []
-            for label, value in short[i : i + 2]:
-                row += [Text(label, style="dim"), Text(value)]
-            grid.add_row(*row)
+        grid.add_column()
+        grid.add_column(overflow="fold")
+        for label, value in (*short, *wide):
+            grid.add_row(Text(label, style="dim"), Text(value))
         self.query_one("#info", Static).update(grid)
-
-        wide_grid = Table.grid(padding=(0, 2))
-        wide_grid.add_column()
-        wide_grid.add_column(overflow="fold")
-        for label, value in wide:
-            wide_grid.add_row(Text(label, style="dim"), Text(value))
-        self.query_one("#info-wide", Static).update(wide_grid)
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         tab = self.active_tab
@@ -221,6 +210,10 @@ class RunScreen(Screen):
             if tab == "logs":
                 return self.logs_pane.check_action("toggle_follow", ())
             return False
+        if action == "run_n":
+            if tab == "overview":
+                return True
+            return self.charts_pane.check_action("new_panel", ()) if tab == "charts" else False
         if action in CHARTS_ACTIONS:
             return self.charts_pane.check_action(action, parameters) if tab == "charts" else False
         return True
@@ -233,8 +226,15 @@ class RunScreen(Screen):
             return self.charts_pane.chart_key_label("delete_item") if tab == "charts" else "Delete run"
         if action == "run_o":
             return "Chart options" if tab == "charts" else "Open in browser"
+        if action == "pin_item" and tab == "charts":
+            return self.charts_pane.chart_key_label("pin_item")
         if action == "run_f":
             return "Follow"
+        if action == "run_n":
+            if tab == "charts":
+                return "New panel"
+            if tab == "overview":
+                return "Edit note" if (self.info and self.info.notes) else "Add note"
         return None
 
     def toggle_state(self, action: str) -> bool | None:
@@ -292,13 +292,19 @@ class RunScreen(Screen):
         if self.active_tab == "logs":
             self.logs_pane.action_toggle_follow()
 
-    def action_new_panel(self) -> None:
-        if self.active_tab == "charts":
+    def action_run_n(self) -> None:
+        if self.active_tab == "overview":
+            self.action_edit_note()
+        elif self.active_tab == "charts":
             self.charts_pane.action_new_panel()
 
     def action_add_chart(self) -> None:
         if self.active_tab == "charts":
             self.charts_pane.action_add_chart()
+
+    async def action_pin_item(self) -> None:
+        if self.active_tab == "charts":
+            await self.charts_pane.action_pin_item()
 
     def action_delete_item(self) -> None:
         if self.active_tab == "charts":
@@ -515,3 +521,30 @@ class RunScreen(Screen):
         self._mark_project_edited()
         self._render_info()
         self.notify("Tags added.")
+
+    def action_edit_note(self) -> None:
+        if self.info is None:
+            self.notify("Run details are still loading.", severity="warning")
+            return
+        self.app.push_screen(NoteDialog(self.info.notes), self._on_note)
+
+    def _on_note(self, note: str | None) -> None:
+        if note is not None:
+            self.write_note(note)
+
+    @work(thread=True, group="write")
+    def write_note(self, note: str) -> None:
+        try:
+            saved = self.app.client.set_notes(self.ref, note)
+        except Exception as exc:
+            self.app.call_from_thread(self.notify, f"Could not save note: {exc}", severity="error")
+            return
+        self.app.call_from_thread(self._note_saved, saved)
+
+    def _note_saved(self, note: str) -> None:
+        if self.info is not None:
+            self.info = replace(self.info, notes=note)
+        self._mark_project_edited()
+        self._render_info()
+        self.refresh_bindings()
+        self.notify("Note saved." if note else "Note deleted.")

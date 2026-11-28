@@ -9,7 +9,7 @@ from wandb_cli_tool.app import WandbCliApp
 from wandb_cli_tool.config import Credentials
 from wandb_cli_tool.player import INSTALL_HINT
 from wandb_cli_tool.screens.config import MAX_CHILDREN, ConfigPane, populate
-from wandb_cli_tool.screens.dialogs import GroupDialog, RenameDialog, TagsDialog
+from wandb_cli_tool.screens.dialogs import GroupDialog, NoteDialog, RenameDialog, TagsDialog
 from wandb_cli_tool.screens.files import FileScreen, FilesPane
 from wandb_cli_tool.screens.run import RunScreen
 from wandb_cli_tool.screens.runs import RunsScreen
@@ -66,7 +66,13 @@ async def test_run_screen_shows_tags_at_top_then_run_facts(make_app):
             "abcdef1234 (uncommitted changes)", "python train.py --lr 0.1",
         ):
             assert expected in text, expected
-        assert "Run time" in text and "Started" in text and "GPU" in text and "Git state" in text
+        assert "Run time" in text and "Started" in text and "GPU" in text and "Git state" in text and "Note" in text
+        lines = text.splitlines()
+        for label in ("Status", "Started", "Run time", "Group", "Note", "Host", "GPU", "CPU cores", "Python", "Git repo", "Git state", "Command"):
+            line = next(l for l in lines if label in l)
+            for other in ("Status", "Started", "Run time", "Group", "Note", "Host", "GPU", "CPU cores", "Python", "Git repo", "Git state", "Command"):
+                if other != label:
+                    assert other not in line, f"{label!r} and {other!r} shared line: {line!r}"
 
 
 async def test_run_without_tags_or_metadata_shows_placeholders(make_app):
@@ -285,6 +291,112 @@ async def test_rename_unchanged_empty_cancelled_and_failed_do_not_change_anythin
         assert any("Could not rename run: permission denied" in n.message for n in app._notifications)
         assert "Run — run-1" in screen_text(app) and "will fail" not in screen_text(app)
         assert ("me", "alpha") not in app.touched_projects
+
+
+# ---- notes and list truncation -----------------------------------------------------
+
+
+async def test_adding_editing_and_deleting_a_note_on_the_run_screen(make_app):
+    app = make()
+    async with app.run_test(size=SIZE) as pilot:
+        await to_run(pilot)
+        assert "Add note" in screen_text(app)
+        await pilot.press("n")
+        await settle(pilot)
+        dialog = app.screen
+        assert isinstance(dialog, NoteDialog)
+        assert not dialog.query("#delete")  # no delete button when there is no note yet
+        dialog.query_one("#note", Input).value = "  investigate lr schedule  "
+        await pilot.press("enter")
+        await settle(pilot)
+        assert app.client.writes == [("notes", "id1", "investigate lr schedule")]
+        text = screen_text(app)
+        assert "investigate lr schedule" in text and "Edit note" in text
+        assert ("me", "alpha") in app.touched_projects
+        await pilot.press("escape")  # runs list refreshes and shows the truncated note
+        await settle(pilot, 6)
+        assert isinstance(app.screen, RunsScreen)
+        table = app.screen.query_one("#items", DataTable)
+        assert str(table.get_row_at(0)[6]) == "investigate l..."
+        # back into the run to delete the note
+        await pilot.press("enter")
+        await settle(pilot)
+        await pilot.press("n")
+        await settle(pilot)
+        dialog = app.screen
+        assert isinstance(dialog, NoteDialog) and dialog.query_one("#note", Input).value == "investigate lr schedule"
+        await pilot.click("#delete")
+        await settle(pilot)
+        assert app.client.writes[-1] == ("notes", "id1", "")
+        assert "investigate lr schedule" not in screen_text(app) and "Add note" in screen_text(app)
+        await pilot.press("escape")
+        await settle(pilot, 6)
+        assert str(app.screen.query_one("#items", DataTable).get_row_at(0)[6]) == "—"
+
+
+async def test_note_unchanged_cancelled_and_failed_do_not_change_anything(make_app):
+    app = make()
+    app.client_factory = FakeClient
+    async with app.run_test(size=SIZE) as pilot:
+        await to_run(pilot)
+        # unchanged empty -> no write
+        await pilot.press("n")
+        await settle(pilot)
+        await pilot.press("enter")
+        await settle(pilot)
+        assert isinstance(app.screen, RunScreen) and app.client.writes == []
+        # cancelled
+        await pilot.press("n")
+        await settle(pilot)
+        app.screen.query_one("#note", Input).value = "draft"
+        await pilot.press("escape")
+        await settle(pilot)
+        assert isinstance(app.screen, RunScreen) and app.client.writes == []
+        # failed write
+        app.client.fail_writes = True
+        await pilot.press("n")
+        await settle(pilot)
+        app.screen.query_one("#note", Input).value = "will fail"
+        await pilot.press("enter")
+        await settle(pilot)
+        assert any("Could not save note: permission denied" in n.message for n in app._notifications)
+        assert "will fail" not in screen_text(app)
+        assert ("me", "alpha") not in app.touched_projects
+
+
+async def test_runs_list_truncates_long_names_and_notes_while_run_screen_keeps_full_text(make_app):
+    from wandb_cli_tool.api import RunInfo
+
+    long_name = "start_of_very_long_experiment_name_middle_part_and_end_of_run_name"
+    long_note = "full note describing hyperparameter sweep results"
+
+    class LongRuns(FakeClient):
+        RUNS = {("me", "alpha"): [
+            RunInfo("id1", long_name, "finished", "2024-05-01T12:00:00", "2024-05-01T10:30:00", "", (), long_note),
+        ]}
+
+    config.save(Credentials("k", "me"))
+    app = WandbCliApp(client_factory=LongRuns, audio_player=FakePlayer())
+    async with app.run_test(size=SIZE) as pilot:
+        await settle(pilot)
+        await pilot.press("enter")
+        await settle(pilot)
+        table = app.screen.query_one("#items", DataTable)
+        shown_name = str(table.get_row_at(0)[0])
+        shown_note = str(table.get_row_at(0)[6])
+        assert len(shown_name) == 40 and "..." in shown_name
+        assert shown_name.startswith("start_of_") and shown_name.endswith("_end_of_run_name")
+        assert len(shown_note) <= 16 and shown_note.endswith("...")
+        # filter still matches the hidden middle of the full run name and full note
+        await pilot.press("slash", *"middle_part")
+        await settle(pilot)
+        assert table.row_count == 1
+        await pilot.press("escape")
+        await settle(pilot)
+        await pilot.press("enter")
+        await settle(pilot)
+        assert app.screen.title == f"Run — {long_name}"
+        assert long_note in screen_text(app)
 
 
 # ---- config -----------------------------------------------------------------------

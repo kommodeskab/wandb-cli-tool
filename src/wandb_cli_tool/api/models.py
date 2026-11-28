@@ -46,6 +46,7 @@ class RunInfo:
     created_at: str = ""  # when the run started (UTC ISO)
     group: str = ""
     tags: tuple[str, ...] = ()
+    notes: str = ""
 
     def runtime_seconds(self, now: datetime | None = None) -> float | None:
         """Wall-clock time since start: until now if running, else until the last

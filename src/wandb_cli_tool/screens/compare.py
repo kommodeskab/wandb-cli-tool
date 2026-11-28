@@ -37,7 +37,7 @@ from ..tables import TableData, TableInfo
 from ..layout_store import project_key
 from ..pins import Pins, matches_filter, pinned_first
 from ..palette import series_color
-from ..plain import plain
+from ..plain import plain, plain_title
 from ..series import Point, batches, extract_points, is_number, last_values
 from .chart_widgets import CHART_CLASS, is_dark
 from .charts import SERIES_BATCH, SERIES_WORKERS, _or_default
@@ -209,7 +209,7 @@ class CompareScreen(ChartEditing, Screen):
         self.images: list[ImageInfo] = []
         self.audios: list[AudioInfo] = []
         self.selected = 0
-        self._panel_labels: list[str] = []
+        self._panel_labels: list[tuple[bool, str]] = []
         self._shown_panel: int | None = None
         self._render_lock = asyncio.Lock()
         self._series_cache: dict[tuple[int, bool, str, str], list[Point]] = {}
@@ -276,8 +276,10 @@ class CompareScreen(ChartEditing, Screen):
             return self.active_tab in ("overview", "metrics", "config")
         if action in ("flip_best", "flip_all_best"):
             return self.active_tab == "metrics"
-        if action in ("filter", "pin"):
+        if action == "filter":
             return self.active_tab in ("metrics", "config")
+        if action == "pin":
+            return self.check_chart_action("pin_item") if self.active_tab == "charts" else self.active_tab in ("metrics", "config")
         if action in ("cycle_focus", "focus_chart", "focus_panels"):
             return self.active_tab == "charts"
         if action in EDIT_ACTIONS:
@@ -285,7 +287,9 @@ class CompareScreen(ChartEditing, Screen):
         return True
 
     def key_label(self, action: str) -> str | None:
-        return self.chart_key_label(action) if self.active_tab == "charts" else None
+        if self.active_tab == "charts":
+            return self.chart_key_label("pin_item" if action == "pin" else action)
+        return None
 
     def _colors(self) -> list[str]:
         dark = is_dark(self)
@@ -605,9 +609,12 @@ class CompareScreen(ChartEditing, Screen):
         else:
             self.app.pop_screen()
 
-    def action_pin(self) -> None:
-        """Pin the metric / config key under the cursor to the top of its table; again unpins."""
+    async def action_pin(self) -> None:
+        """Pin the metric / config key under the cursor, or the selected panel / focused chart on Charts."""
         tab = self.active_tab
+        if tab == "charts":
+            await self.action_pin_item()
+            return
         if not self.ready or tab not in ("metrics", "config"):
             return
         table = self.query_one("#metrics" if tab == "metrics" else "#config-table", DataTable)
@@ -670,12 +677,21 @@ class CompareScreen(ChartEditing, Screen):
 
     def _refresh_panel_list(self) -> None:
         options = self.query_one("#panels", OptionList)
-        labels = [f"{p.name} ({len(p.charts)})" for p in self.panels]
+        labels = [
+            (bool(self.chart_layout and self.chart_layout.is_panel_pinned(i)), f"{p.name} ({len(p.charts)})")
+            for i, p in enumerate(self.panels)
+        ]
         if labels != self._panel_labels:  # an unchanged list (most reloads) is not redrawn
             self._panel_labels = labels
             options.clear_options()
-            options.add_options([Option(plain(text), id=str(i)) for i, text in enumerate(labels)])
+            options.add_options(
+                [
+                    Option(Text.assemble(("★ ", "bold yellow"), text) if pinned else plain(text), id=str(i))
+                    for i, (pinned, text) in enumerate(labels)
+                ]
+            )
         if self.panels:
+            self.selected = min(self.selected, len(self.panels) - 1)
             options.highlighted = self.selected
 
     def _reload_views(self, views: list, keep_position: bool = False) -> None:
@@ -704,6 +720,9 @@ class CompareScreen(ChartEditing, Screen):
                 await container.mount(Static("No charts in this panel.", markup=False))
                 return
             views = [self._make_view(c, i) for i, c in enumerate(charts)]
+            for view in views:
+                if self.chart_layout and self.chart_layout.is_chart_pinned(self.selected, view.layout_index):
+                    view.border_title = plain_title(f"★ {view.chart.title}")
             await container.mount_all(views)
             self._reload_views(views)
             if focus_view is not None:
@@ -718,6 +737,7 @@ class CompareScreen(ChartEditing, Screen):
         if event.option_index != self._shown_panel:
             self.selected = event.option_index
             await self._show_panel()
+            self.refresh_bindings()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         event.stop()

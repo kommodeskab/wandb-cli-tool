@@ -47,10 +47,11 @@ def test_sort_directions_blanks_last_and_ties_keep_server_order():
     assert items[0] == ("a", 5.0)  # the input is not modified
 
 
-def test_activity_is_the_servers_order_or_its_reverse():
-    items = [("new", 0), ("mid", 0), ("old", 0)]
-    assert names_of(sort_items(items, SortState("activity", True), vo)) == ["new", "mid", "old"]
-    assert names_of(sort_items(items, SortState("activity", False), vo)) == ["old", "mid", "new"]
+def test_timestamps_sort_descending_or_ascending_with_blanks_last():
+    items = [("new", "2024-05-05T10:00:00"), ("none", None), ("mid", "2024-05-03T10:00:00"), ("old", "2024-05-01T10:00:00")]
+    for col in ("started", "activity"):
+        assert names_of(sort_items(items, SortState(col, True), vo)) == ["new", "mid", "old", "none"]
+        assert names_of(sort_items(items, SortState(col, False), vo)) == ["old", "mid", "new", "none"]
 
 
 def test_text_columns_use_natural_order():
@@ -61,14 +62,14 @@ def test_text_columns_use_natural_order():
 
 def test_choosing_a_column_flips_the_same_one_and_starts_new_ones_in_their_natural_direction():
     s = SortState()
-    assert s.is_server_order and s.label == "Last activity ↓"
+    assert s.is_server_order and s.column == "started" and s.descending and s.label == "Started ↓"
     assert s.choose("name") == SortState("name", False)  # text: A to Z first
     assert s.choose("name").choose("name") == SortState("name", True)
-    assert s.choose("started") == SortState("started", True)  # newest first
+    assert s.choose("started") == SortState("started", False)  # same column: reverse
+    assert s.choose("activity") == SortState("activity", True)  # newest first
     assert s.choose("runtime") == SortState("runtime", True)  # longest first
-    assert s.choose("activity") == SortState("activity", False)  # same column: reverse
     assert DEFAULT_DESCENDING == {"activity", "started", "runtime"}
-    assert [c for c, _ in SORT_COLUMNS][0] == "activity" and COLUMN_LABELS["runtime"] == "Run time"
+    assert [c for c, _ in SORT_COLUMNS][0] == "started" and COLUMN_LABELS["runtime"] == "Run time"
 
 
 @pytest.mark.parametrize("bad", [None, 3, "x", {}, {"column": "nope", "descending": True}, {"column": "name"}, {"column": "name", "descending": "yes"}])
@@ -82,22 +83,30 @@ def test_sort_state_roundtrips():
 
 
 def test_cached_rows_from_before_sorting_existed_still_load():
-    old = ["id1", ["n", "finished", "—", "5s", "—", "—", "id1"], "ver"]
-    new = ["id2", ["n", "finished", "—", "5s", "—", "—", "id2"], "", ["n", 2, None, 5.0, None, None, "id2"]]
-    items = items_from_cache([old, new, ["id3", ["too", "few"], ""]], 7)
+    old = ["id1", ["n", "finished", "—", "5s", "—", "—", "—", "id1"], "ver"]
+    new = ["id2", ["n", "finished", "—", "5s", "—", "—", "—", "id2"], "", ["n", 2, None, 5.0, None, None, None, "id2"]]
+    items = items_from_cache([old, new, ["id3", ["too", "few"], ""]], 8)
     assert [i.key for i in items] == ["id1", "id2"]  # the malformed row is dropped
-    assert items[0].sort == () and items[1].sort == ("n", 2, None, 5.0, None, None, "id2")
-    assert Item.from_json(items[1].to_json(), 7) == items[1]
+    assert items[0].sort == () and items[1].sort == ("n", 2, None, 5.0, None, None, None, "id2")
+    assert Item.from_json(items[1].to_json(), 8) == items[1]
 
 
 def test_rows_without_raw_sort_values_fall_back_to_their_cells():
-    row = Item("id", ("run-2", "failed", "2024-05-01 10:30", "1h 00m", "grp", "a, b", "id"))
+    row = Item("id", ("run-2", "failed", "2024-05-01 10:30", "1h 00m", "grp", "a, b", "my note", "id"))
     f = RunsScreen._sort_value
     assert f(row, "name") == "run-2" and f(row, "status") == status_rank("failed")
     assert f(row, "started") == "2024-05-01 10:30" and f(row, "group") == "grp" and f(row, "tags") == "a, b"
-    assert f(row, "runtime") is None  # unknown without the raw number
-    blank = Item("id", ("r", "—", "—", "—", "—", "—", "id"))
-    assert f(blank, "group") is None and f(blank, "started") is None
+    assert f(row, "note") == "my note" and f(row, "id") == "id"
+    assert f(row, "runtime") is None and f(row, "activity") is None  # unknown without the raw value
+    eight_fields = Item(
+        "id", ("r", "finished", "2024-05-01 10:30", "5s", "—", "—", "—", "id"), "",
+        ("r", 2, "2024-05-01T10:30:00", 5.0, None, None, None, "id"),
+    )
+    assert f(eight_fields, "activity") is None
+    with_activity = Item("id", eight_fields.cells, "", (*eight_fields.sort, "2024-05-01T11:00:00"))
+    assert f(with_activity, "activity") == "2024-05-01T11:00:00"
+    blank = Item("id", ("r", "—", "—", "—", "—", "—", "—", "id"))
+    assert f(blank, "group") is None and f(blank, "started") is None and f(blank, "note") is None
 
 
 # ---- preferences file -------------------------------------------------------------------------
@@ -139,34 +148,36 @@ def iso(dt):
 
 
 class SortRuns(FakeClient):
-    """Runs in server order (most recently active first), chosen to expose the tricky cases."""
+    """Runs in server order (most recently submitted first), chosen to expose the tricky cases."""
 
     def __init__(self, api_key):
         super().__init__(api_key)
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         self.RUNS = {("me", "alpha"): [
-            RunInfo("id1", "run-10", "finished", "2024-05-05T10:00:00", "2024-05-05T09:00:00", "beta", ("x", "y")),   # 1 h
-            RunInfo("id2", "Run-2", "failed", "2024-05-04T12:30:00", "2024-05-04T12:00:00", "", ()),               # 30 min
-            RunInfo("id3", "alpha", "finished", "2024-05-03T10:00:05", "2024-05-03T10:00:00", "Alpha", ("z",)),     # 5 s
-            RunInfo("id4", "run-1", "running", iso(now), iso(now), "beta", ("x",)),                                 # just started
-            RunInfo("id5", "zeta", "killed", "2024-05-01T01:00:00", "2024-05-01T00:00:00", "", ()),               # 1 h
+            RunInfo("id4", "run-1", "running", iso(now), iso(now), "beta", ("x",), "zeta note"),                   # just started
+            RunInfo("id1", "run-10", "finished", "2024-05-05T10:00:00", "2024-05-05T09:00:00", "beta", ("x", "y"), "alpha note"), # 1 h
+            RunInfo("id2", "Run-2", "failed", "2024-05-05T11:30:00", "2024-05-04T12:00:00", "", (), ""),             # 23h 30m, newer heartbeat than run-10
+            RunInfo("id3", "alpha", "finished", "2024-05-03T10:00:05", "2024-05-03T10:00:00", "Alpha", ("z",), "beta note"), # 5 s
+            RunInfo("id5", "zeta", "killed", "2024-05-01T01:00:00", "2024-05-01T00:00:00", "", (), ""),              # 1 h
         ]}
 
 
-SERVER = ["run-10", "Run-2", "alpha", "run-1", "zeta"]
+SERVER = ["run-1", "run-10", "Run-2", "alpha", "zeta"]
 EXPECTED = {
-    ("activity", True): SERVER,
-    ("activity", False): SERVER[::-1],
+    ("started", True): SERVER,
+    ("started", False): SERVER[::-1],
+    ("activity", True): ["run-1", "Run-2", "run-10", "alpha", "zeta"],
+    ("activity", False): ["zeta", "alpha", "run-10", "Run-2", "run-1"],
     ("name", False): ["alpha", "run-1", "Run-2", "run-10", "zeta"],
     ("name", True): ["zeta", "run-10", "Run-2", "run-1", "alpha"],
     ("status", False): ["run-1", "run-10", "alpha", "Run-2", "zeta"],  # running, finished x2 (server order), failed, killed
-    ("started", True): ["run-1", "run-10", "Run-2", "alpha", "zeta"],
-    ("started", False): ["zeta", "alpha", "Run-2", "run-10", "run-1"],
-    ("runtime", True): ["run-10", "zeta", "Run-2", "alpha", "run-1"],  # 1h and 1h keep server order, by seconds not text
-    ("runtime", False): ["run-1", "alpha", "Run-2", "run-10", "zeta"],
-    ("group", False): ["alpha", "run-10", "run-1", "Run-2", "zeta"],  # Alpha, beta, beta; the empty groups last
-    ("group", True): ["run-10", "run-1", "alpha", "Run-2", "zeta"],  # still last when reversed
+    ("runtime", True): ["Run-2", "run-10", "zeta", "alpha", "run-1"],  # 1h and 1h keep server order, by seconds not text
+    ("runtime", False): ["run-1", "alpha", "run-10", "zeta", "Run-2"],
+    ("group", False): ["alpha", "run-1", "run-10", "Run-2", "zeta"],  # Alpha, beta, beta; the empty groups last
+    ("group", True): ["run-1", "run-10", "alpha", "Run-2", "zeta"],  # still last when reversed
     ("tags", False): ["run-1", "run-10", "alpha", "Run-2", "zeta"],  # x, "x, y", z; then none
+    ("note", False): ["run-10", "alpha", "run-1", "Run-2", "zeta"],  # alpha note, beta note, zeta note; empty last
+    ("note", True): ["run-1", "alpha", "run-10", "Run-2", "zeta"],  # reversed, empty still last
     ("id", False): ["run-10", "Run-2", "alpha", "run-1", "zeta"],
     ("id", True): ["zeta", "run-1", "alpha", "Run-2", "run-10"],
 }
@@ -237,15 +248,16 @@ async def test_the_dialog_shows_the_current_sort_and_picking_the_same_column_rev
         options = app.screen.query_one("#sort-columns", OptionList)
         labels = [str(options.get_option_at_index(i).prompt) for i in range(options.option_count)]
         assert [l.split("  ")[0] for l in labels] == [n for _, n in SORT_COLUMNS]
-        assert labels[0] == "Last activity  ↓" and options.highlighted == 0
-        options.highlighted = 1
+        assert labels[0] == "Started  ↓" and options.highlighted == 0
+        name_index = [c for c, _ in SORT_COLUMNS].index("name")
+        options.highlighted = name_index
         await pilot.press("enter")
         await settle(pilot, 3)
         assert screen.sort_state == SortState("name", False) and "sorted by Name ↑" in status(screen)
         await pilot.press("s")
         await settle(pilot)
-        assert "Name  ↑" in [str(app.screen.query_one("#sort-columns", OptionList).get_option_at_index(1).prompt)]
-        app.screen.query_one("#sort-columns", OptionList).highlighted = 1
+        assert "Name  ↑" in [str(app.screen.query_one("#sort-columns", OptionList).get_option_at_index(name_index).prompt)]
+        app.screen.query_one("#sort-columns", OptionList).highlighted = name_index
         await pilot.press("enter")
         await settle(pilot, 3)
         assert screen.sort_state == SortState("name", True) and "sorted by Name ↓" in status(screen)
@@ -268,6 +280,8 @@ async def test_the_header_marks_the_sorted_column_and_clicking_a_header_sorts_by
         screen = await open_runs(pilot)
         table = screen.query_one("#items", DataTable)
         labels = lambda: [str(c.label) for c in table.columns.values()]
+        assert labels()[2] == "Started ↓" and sum("↓" in l or "↑" in l for l in labels()) == 1
+        await sort_by(pilot, "activity", True)
         assert not any("↑" in l or "↓" in l for l in labels())  # activity has no column of its own
         await sort_by(pilot, "runtime", True)
         assert labels()[3] == "Run time ↓" and sum("↓" in l or "↑" in l for l in labels()) == 1
@@ -283,7 +297,7 @@ async def test_the_highlighted_run_stays_highlighted_when_the_order_changes():
     app, ctx = await runs_app()
     async with ctx as pilot:
         screen = await open_runs(pilot)
-        await pilot.press("down", "down")  # alpha
+        await pilot.press("down", "down", "down")  # alpha
         table = screen.query_one("#items", DataTable)
         assert str(table.get_row_at(table.cursor_row)[0]) == "alpha"
         await sort_by(pilot, "name", False)
@@ -329,7 +343,7 @@ async def test_refreshing_and_editing_keep_the_chosen_sort():
 async def test_a_cached_list_without_raw_sort_values_is_sorted_by_its_cells_then_replaced():
     from wandb_cli_tool.api import DiskCache
 
-    old_rows = [[f"id{i}", [n, "finished", "2024-05-01 10:00", "5s", "—", "—", f"id{i}"], ""] for i, n in ((7, "c-run"), (8, "a-run"), (9, "b-run"))]
+    old_rows = [[f"id{i}", [n, "finished", "2024-05-01 10:00", "5s", "—", "—", "—", f"id{i}"], ""] for i, n in ((7, "c-run"), (8, "a-run"), (9, "b-run"))]
     DiskCache().set("list", "runs:me/alpha", old_rows)
     Preferences().set("runs_sort", {"column": "name", "descending": False})
     import threading
@@ -357,3 +371,18 @@ async def test_a_damaged_preferences_file_means_the_default_order():
     app, ctx = await runs_app()
     async with ctx as pilot:
         assert names(await open_runs(pilot)) == SERVER
+
+
+async def test_pinned_runs_stay_first_under_submission_time_sort():
+    app, ctx = await runs_app()
+    async with ctx as pilot:
+        screen = await open_runs(pilot)
+        assert names(screen) == SERVER
+        await pilot.press("down", "down", "down", "down")  # zeta (oldest submitted)
+        await pilot.press("p")
+        await settle(pilot, 3)
+        stripped = [n.removeprefix("★ ") for n in names(screen)]
+        assert stripped == ["zeta", "run-1", "run-10", "Run-2", "alpha"]
+        await sort_by(pilot, "started", False)
+        stripped = [n.removeprefix("★ ") for n in names(screen)]
+        assert stripped == ["zeta", "alpha", "Run-2", "run-10", "run-1"]

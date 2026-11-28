@@ -60,6 +60,9 @@ class CachedClient:
     def rename_run(self, ref: RunRef, name: str) -> str:
         return self._inner.rename_run(ref, name)
 
+    def set_notes(self, ref: RunRef, notes: str) -> str:
+        return self._inner.set_notes(ref, notes)
+
     def copy_estimate(self, ref: RunRef) -> CopyEstimate:
         return self._inner.copy_estimate(ref)
 

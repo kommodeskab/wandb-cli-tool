@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Sequence
 
 from .palette import MAX_SERIES
+from .pins import pinned_first
 
 SYSTEM_PANEL = "System"
 OTHER_PANEL = "Other"  # metrics without a "/" in their name
@@ -277,12 +278,14 @@ class Customization:
     opts: dict[str, dict[str, ChartOptions]] = field(default_factory=dict)  # panel -> chart_key -> options
     removed_panels: list[str] = field(default_factory=list)  # generated panels the user deleted
     edited: dict[str, dict[str, ChartSpec]] = field(default_factory=dict)  # panel -> chart_key -> edited spec
+    pinned_panels: list[str] = field(default_factory=list)  # pinned panel names, in pin order
+    pinned_charts: dict[str, list[str]] = field(default_factory=dict)  # panel -> pinned chart ids, in pin order
 
     @property
     def is_empty(self) -> bool:
         return not (
             self.panels or self.added or self.x or self.removed or self.opts
-            or self.removed_panels or self.edited
+            or self.removed_panels or self.edited or self.pinned_panels or self.pinned_charts
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -294,6 +297,8 @@ class Customization:
             "opts": {p: {k: o.to_json() for k, o in m.items()} for p, m in self.opts.items()},
             "removed_panels": list(self.removed_panels),
             "edited": {p: {k: _spec_to_json(c) for k, c in m.items()} for p, m in self.edited.items()},
+            "pinned_panels": list(self.pinned_panels),
+            "pinned_charts": {p: list(keys) for p, keys in self.pinned_charts.items()},
         }
 
     @staticmethod
@@ -350,6 +355,19 @@ class Customization:
                     }
                     if good_edited:
                         out.edited[panel] = good_edited
+        pinned_panels = data.get("pinned_panels")
+        if isinstance(pinned_panels, list):
+            out.pinned_panels = list(dict.fromkeys(p for p in pinned_panels if isinstance(p, str) and p))[:MAX_PANELS]
+        pinned_charts = data.get("pinned_charts")
+        if isinstance(pinned_charts, dict):
+            budget = MAX_CHARTS
+            for panel, keys in pinned_charts.items():
+                if not (isinstance(panel, str) and isinstance(keys, list)):
+                    continue
+                good_pins = list(dict.fromkeys(k for k in keys if isinstance(k, str) and k))[:budget]
+                budget -= len(good_pins)
+                if good_pins:
+                    out.pinned_charts[panel] = good_pins
         return out
 
 
@@ -364,17 +382,24 @@ def _resolve_generated(panel: str, c: ChartSpec, custom: Customization) -> Chart
     )
 
 
+def _panel_entries(
+    name: str, default_charts: Sequence[ChartSpec], custom: Customization
+) -> list[tuple[str, ChartSpec]]:
+    removed = custom.removed.get(name, ())
+    entries = [
+        (f"g:{chart_key(c)}", _resolve_generated(name, c, custom))
+        for c in default_charts
+        if chart_key(c) not in removed
+    ]
+    entries.extend((f"a:{i}", spec) for i, spec in enumerate(custom.added.get(name, ())))
+    pinned = custom.pinned_charts.get(name)
+    return pinned_first(entries, pinned, lambda e: e[0]) if pinned else entries
+
+
 def apply_customization(default: list[Panel], custom: Customization) -> list[Panel]:
     """The default panels plus the user's changes. Never mutates `default`."""
     panels = [
-        Panel(
-            p.name,
-            [
-                _resolve_generated(p.name, c, custom)
-                for c in p.charts
-                if chart_key(c) not in custom.removed.get(p.name, ())
-            ],
-        )
+        Panel(p.name, [spec for _, spec in _panel_entries(p.name, p.charts, custom)])
         for p in default
         if p.name not in custom.removed_panels
     ]
@@ -382,14 +407,16 @@ def apply_customization(default: list[Panel], custom: Customization) -> list[Pan
 
     def panel_named(name: str) -> Panel:
         if name not in by_name:  # a user panel (or one whose generated panel is gone)
-            by_name[name] = Panel(name)
+            by_name[name] = Panel(name, [spec for _, spec in _panel_entries(name, (), custom)])
             panels.append(by_name[name])
         return by_name[name]
 
     for name in custom.panels:
         panel_named(name)
-    for name, specs in custom.added.items():
-        panel_named(name).charts.extend(specs)
+    for name in custom.added:
+        panel_named(name)
+    if custom.pinned_panels:
+        panels = pinned_first(panels, custom.pinned_panels, lambda p: p.name)
     return panels
 
 
@@ -429,11 +456,29 @@ class ChartLayout:
         name = self.panels[panel_index].name
         if name in self.custom.panels:
             self.custom.panels.remove(name)
+        if name in self.custom.pinned_panels:
+            self.custom.pinned_panels.remove(name)
         if name in self._default_by_name and name not in self.custom.removed_panels:
             self.custom.removed_panels.append(name)
-        for store in (self.custom.added, self.custom.x, self.custom.opts, self.custom.removed, self.custom.edited):
+        for store in (
+            self.custom.added, self.custom.x, self.custom.opts,
+            self.custom.removed, self.custom.edited, self.custom.pinned_charts,
+        ):
             store.pop(name, None)
         self._rebuild()
+
+    def is_panel_pinned(self, panel_index: int) -> bool:
+        return 0 <= panel_index < len(self.panels) and self.panels[panel_index].name in self.custom.pinned_panels
+
+    def toggle_pin_panel(self, panel_index: int) -> int:
+        """Pin a panel to the top of the panel list (or unpin it). Returns its new index."""
+        name = self.panels[panel_index].name
+        if name in self.custom.pinned_panels:
+            self.custom.pinned_panels.remove(name)
+        else:
+            self.custom.pinned_panels.append(name)
+        self._rebuild()
+        return self.index_of(name)
 
     def add_chart(self, panel_index: int, spec: ChartSpec) -> int:
         """Append a chart to a panel; returns its index within the panel."""
@@ -442,9 +487,33 @@ class ChartLayout:
         self._rebuild()
         return len(self.panels[panel_index].charts) - 1
 
+    def _entries(self, name: str) -> list[tuple[str, ChartSpec]]:
+        default_charts = self._default_by_name[name].charts if name in self._default_by_name else ()
+        return _panel_entries(name, default_charts, self.custom)
+
+    def is_chart_pinned(self, panel_index: int, chart_index: int) -> bool:
+        if not (0 <= panel_index < len(self.panels)):
+            return False
+        name = self.panels[panel_index].name
+        entries = self._entries(name)
+        return 0 <= chart_index < len(entries) and entries[chart_index][0] in self.custom.pinned_charts.get(name, ())
+
+    def toggle_pin_chart(self, panel_index: int, chart_index: int) -> int:
+        """Pin a chart to the top of its panel (or unpin it). Returns its new index."""
+        name = self.panels[panel_index].name
+        entry_id = self._entries(name)[chart_index][0]
+        pinned = self.custom.pinned_charts.setdefault(name, [])
+        if entry_id in pinned:
+            pinned.remove(entry_id)
+            if not pinned:
+                del self.custom.pinned_charts[name]
+        else:
+            pinned.append(entry_id)
+        self._rebuild()
+        return next((i for i, (eid, _) in enumerate(self._entries(name)) if eid == entry_id), 0)
+
     def _visible_generated(self, name: str) -> list[ChartSpec]:
-        """The panel's generated charts that have not been deleted, un-overridden. A chart's
-        index in the panel is its index here, or (after these) its index among the added ones."""
+        """The panel's generated charts that have not been deleted, un-overridden."""
         removed = self.custom.removed.get(name, ())
         generated = self._default_by_name[name].charts if name in self._default_by_name else []
         return [c for c in generated if chart_key(c) not in removed]
@@ -453,10 +522,10 @@ class ChartLayout:
         """Change a chart (its definition, x-axis and options). Generated charts record overrides
         or a replacement spec; added charts are edited in place."""
         name = self.panels[panel_index].name
-        generated = self._visible_generated(name)
-        if chart_index < len(generated):
-            original = generated[chart_index]
-            key = chart_key(original)
+        entry_id = self._entries(name)[chart_index][0]
+        if entry_id.startswith("g:"):
+            key = entry_id[2:]
+            original = next(c for c in self._default_by_name[name].charts if chart_key(c) == key)
             same_shape = (spec.y, spec.more, spec.system, spec.kind) == (
                 original.y, original.more, original.system, original.kind
             )
@@ -469,7 +538,7 @@ class ChartLayout:
                 self._override(self.custom.opts, name, key, original.opts, original.opts)
                 self._override(self.custom.edited, name, key, spec, None)
         else:
-            self.custom.added[name][chart_index - len(generated)] = spec
+            self.custom.added[name][int(entry_id[2:])] = spec
         self._rebuild()
 
     @staticmethod
@@ -487,9 +556,9 @@ class ChartLayout:
         """Delete a chart from a panel. A generated chart is remembered as removed (it would
         otherwise be rebuilt next time); an added chart is simply dropped."""
         name = self.panels[panel_index].name
-        generated = self._visible_generated(name)
-        if chart_index < len(generated):
-            key = chart_key(generated[chart_index])
+        entry_id = self._entries(name)[chart_index][0]
+        if entry_id.startswith("g:"):
+            key = entry_id[2:]
             self.custom.removed.setdefault(name, []).append(key)
             for store in (self.custom.x, self.custom.opts, self.custom.edited):  # settings of a deleted chart are moot
                 overrides = store.get(name)
@@ -497,11 +566,31 @@ class ChartLayout:
                     overrides.pop(key, None)
                     if not overrides:
                         del store[name]
+            pinned = self.custom.pinned_charts.get(name)
+            if pinned is not None and entry_id in pinned:
+                pinned.remove(entry_id)
+                if not pinned:
+                    del self.custom.pinned_charts[name]
         else:
+            idx = int(entry_id[2:])
             added = self.custom.added[name]
-            del added[chart_index - len(generated)]
+            del added[idx]
             if not added:
                 del self.custom.added[name]
+            pinned = self.custom.pinned_charts.get(name)
+            if pinned is not None:
+                updated = []
+                for eid in pinned:
+                    if eid == entry_id:
+                        continue
+                    if eid.startswith("a:") and (other := int(eid[2:])) > idx:
+                        updated.append(f"a:{other - 1}")
+                    else:
+                        updated.append(eid)
+                if updated:
+                    self.custom.pinned_charts[name] = updated
+                else:
+                    del self.custom.pinned_charts[name]
         self._rebuild()
 
     def reset(self) -> None:

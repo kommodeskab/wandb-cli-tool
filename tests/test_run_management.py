@@ -9,7 +9,7 @@ from wandb_cli_tool import config
 from wandb_cli_tool.app import WandbCliApp
 from wandb_cli_tool.config import Credentials
 from wandb_cli_tool.screens.dialogs import (
-    ConfirmDialog, GroupDialog, RunActionsDialog, TagsDialog, TypeToConfirmDialog,
+    ConfirmDialog, GroupDialog, NoteDialog, RunActionsDialog, TagsDialog, TypeToConfirmDialog,
 )
 from wandb_cli_tool.screens.run import RunScreen
 from wandb_cli_tool.screens.runs import RunsScreen
@@ -192,6 +192,21 @@ async def test_bulk_group_and_tags_write_to_every_selected_run():
         await pilot.click("#ok")
         await settle(pilot, 8)
         assert sorted(app.client.writes[2:]) == [("tags", "id1", ["new-tag"]), ("tags", "id2", ["new-tag"])]
+        await pilot.press("a")
+        await settle(pilot)
+        await choose(pilot, "note")
+        dialog = app.screen
+        assert isinstance(dialog, NoteDialog)
+        dialog.query_one("#note", Input).value = "batch note"
+        await pilot.click("#ok")
+        await settle(pilot, 8)
+        assert sorted(app.client.writes[4:]) == [("notes", "id1", "batch note"), ("notes", "id2", "batch note")]
+        await pilot.press("a")
+        await settle(pilot)
+        await choose(pilot, "note")
+        await pilot.click("#delete")
+        await settle(pilot, 8)
+        assert sorted(app.client.writes[6:]) == [("notes", "id1", ""), ("notes", "id2", "")]
 
 
 async def test_bulk_delete_removes_the_runs_and_their_selection():

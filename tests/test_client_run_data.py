@@ -6,7 +6,7 @@ import pytest
 import wandb
 
 from wandb_cli_tool.api import CachedClient, DiskCache, FileInfo, RunRef, WandbApiClient
-from wandb_cli_tool.api.client import SET_GROUP_GQL, SET_NAME_GQL, SET_TAGS_GQL, safe_relative_path
+from wandb_cli_tool.api.client import SET_GROUP_GQL, SET_NAME_GQL, SET_NOTES_GQL, SET_TAGS_GQL, safe_relative_path
 
 
 class Service:
@@ -36,7 +36,7 @@ class FakeRun:
         self.storage_id = "STORAGE"
         self._attrs = {
             "displayName": "my-run", "state": "finished", "heartbeatAt": "2024-01-02T00:00:00",
-            "createdAt": "2024-01-01T00:00:00", "group": "g1", "tags": ["a"],
+            "createdAt": "2024-01-01T00:00:00", "group": "g1", "tags": ["a"], "notes": "initial note",
         }
         self.loads = 0
         self.updated = False
@@ -94,7 +94,9 @@ REF = RunRef("me", "proj", "abc")
 def test_run_details_reads_state_group_tags_and_refreshes_on_reentry(client_and_run):
     client, run, _ = client_and_run
     info = client.run_details(REF)
-    assert (info.name, info.state, info.group, info.tags) == ("my-run", "finished", "g1", ("a",))
+    assert (info.name, info.state, info.group, info.tags, info.notes) == (
+        "my-run", "finished", "g1", ("a",), "initial note",
+    )
     assert info.created_at == "2024-01-01T00:00:00"
     assert run.loads == 0  # first fetch is already fresh
     client.run_details(REF)
@@ -140,6 +142,18 @@ def test_rename_sends_only_the_display_name_and_never_the_id(client_and_run):
     with pytest.raises(ValueError):
         client.rename_run(REF, "   ")
     assert len(service.calls) == 1
+
+
+def test_set_notes_sends_only_the_notes_field_and_clears_with_empty_string(client_and_run):
+    client, run, service = client_and_run
+    assert client.set_notes(REF, "  good baseline  ") == "good baseline"
+    assert service.calls == [(SET_NOTES_GQL, {"id": "STORAGE", "notes": "good baseline"})]
+    assert "input: {id: $id, notes: $notes}" in SET_NOTES_GQL
+    assert run._attrs["notes"] == "good baseline"
+    assert client.set_notes(REF, "   ") == ""
+    assert service.calls[-1] == (SET_NOTES_GQL, {"id": "STORAGE", "notes": ""})
+    assert run._attrs["notes"] == ""
+    assert not run.updated  # Run.update() would rewrite config/summary/description too
 
 
 def test_add_tags_only_adds_never_removes_and_merges_with_fresh_tags(client_and_run):
@@ -205,6 +219,10 @@ class Counting:
         self.calls.append(("rename", name))
         return name
 
+    def set_notes(self, ref, notes):
+        self.calls.append(("notes", notes))
+        return notes
+
     def set_group(self, ref, group):
         self.calls.append(("group", group))
 
@@ -235,10 +253,10 @@ def test_cached_client_never_caches_details_or_writes(tmp_path):
     c = CachedClient(inner, DiskCache(tmp_path))
     ref = RunRef("e", "p", "r", version="v1")
     c.run_details(ref), c.run_details(ref)
-    c.add_tags(ref, ["t"]), c.set_group(ref, "g"), c.rename_run(ref, "n")
-    assert inner.calls == ["details", "details", ("tags", ["t"]), ("group", "g"), ("rename", "n")]
+    c.add_tags(ref, ["t"]), c.set_group(ref, "g"), c.rename_run(ref, "n"), c.set_notes(ref, "hi")
+    assert inner.calls == ["details", "details", ("tags", ["t"]), ("group", "g"), ("rename", "n"), ("notes", "hi")]
     c.stop_run(ref), c.delete_run(ref), c.delete_run(ref, True), c.start_copy(ref)
-    assert inner.calls[5:] == ["stop", ("delete", False), ("delete", True), "copy"]
+    assert inner.calls[6:] == ["stop", ("delete", False), ("delete", True), "copy"]
 
 
 # ---- tables and bar values ----------------------------------------------------------------

@@ -69,7 +69,7 @@ def _project_info(node: dict[str, Any]) -> ProjectInfo:
     )
 
 
-# The in-place edits this app makes (group, name, tags). Each sends ONLY the one field being
+# The in-place edits this app makes (group, name, tags, notes). Each sends ONLY the one field being
 # changed (the SDK's own summary write does the same); Run.update() is avoided on purpose
 # because it also rewrites config, notes, description and the whole summary.
 SET_GROUP_GQL = """
@@ -85,6 +85,11 @@ mutation SetRunName($id: String, $displayName: String) {
 SET_TAGS_GQL = """
 mutation SetRunTags($id: String, $tags: [String!]) {
   upsertBucket(input: {id: $id, tags: $tags}) { bucket { id } }
+}
+"""
+SET_NOTES_GQL = """
+mutation SetRunNotes($id: String, $notes: String) {
+  upsertBucket(input: {id: $id, notes: $notes}) { bucket { id } }
 }
 """
 
@@ -168,6 +173,10 @@ class WandbClient(Protocol):
 
     def rename_run(self, ref: RunRef, name: str) -> str:
         """Change the run's display name (its id never changes); returns the new name."""
+        ...
+
+    def set_notes(self, ref: RunRef, notes: str) -> str:
+        """Set or clear (empty string) the run's notes; returns the saved text."""
         ...
 
     def copy_estimate(self, ref: RunRef) -> CopyEstimate:
@@ -261,10 +270,10 @@ class WandbApiClient:
             cursor = page["endCursor"]
 
     def iter_runs(self, entity: str, project: str) -> Iterator[RunInfo]:
-        """Most recently active first (sorted by the server, so pages stream in order)."""
+        """Most recently submitted first (sorted by the server, so pages stream in order)."""
         self._forget_run_listings(f"{entity}/{project}")
         runs = self._api.runs(
-            f"{entity}/{project}", order="-heartbeat_at", per_page=RUNS_PER_PAGE
+            f"{entity}/{project}", order="-created_at", per_page=RUNS_PER_PAGE
         )
         for run in runs:
             yield RunInfo(
@@ -275,6 +284,7 @@ class WandbApiClient:
                 getattr(run, "created_at", "") or "",
                 getattr(run, "group", "") or "",
                 tuple(getattr(run, "tags", None) or ()),
+                getattr(run, "notes", "") or "",
             )
 
     def _forget_run_listings(self, path: str) -> None:
@@ -376,6 +386,7 @@ class WandbApiClient:
             a.get("createdAt") or "",
             a.get("group") or "",
             tuple(a.get("tags") or ()),
+            a.get("notes") or "",
         )
 
     def run_metadata(self, ref: RunRef) -> RunMetadata:
@@ -425,6 +436,15 @@ class WandbApiClient:
         )
         run._attrs["displayName"] = name
         return name
+
+    def set_notes(self, ref: RunRef, notes: str) -> str:
+        notes = notes.strip()
+        run = self._run(ref)
+        self._api._service_api.execute_graphql(
+            SET_NOTES_GQL, {"id": run.storage_id, "notes": notes}
+        )
+        run._attrs["notes"] = notes
+        return notes
 
     def add_tags(self, ref: RunRef, tags: list[str]) -> list[str]:
         run = self._run(ref)

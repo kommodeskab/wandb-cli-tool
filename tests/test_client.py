@@ -65,11 +65,11 @@ def test_client_maps_wandb_objects_to_names(monkeypatch):
     assert client.list_entities() == ["me", "team-a"]  # personal first, deduplicated
 
 
-def test_runs_are_requested_newest_activity_first_and_carry_state(monkeypatch):
+def test_runs_are_requested_newest_submitted_first_and_carry_state(monkeypatch):
     monkeypatch.setattr(wandb, "Api", FakeApi)
     FakeApi.runs_calls = []
     runs = list(WandbApiClient("key").iter_runs("me", "p"))
-    assert FakeApi.runs_calls == [("me/p", "-heartbeat_at")]  # sorted by the server
+    assert FakeApi.runs_calls == [("me/p", "-created_at")]  # sorted by the server
     assert runs[0] == RunInfo(
         "id1", "me/p:r1", "finished", "2024-01-02T00:00:00", "2024-01-01T22:00:00", "g1"
     )
@@ -184,6 +184,6 @@ def test_only_the_listing_of_that_project_is_dropped(monkeypatch):
     monkeypatch.setattr(wandb, "Api", MemoizingApi)
     client = WandbApiClient("key")
     list(client.iter_runs("me", "p"))
-    client._api._runs["me/other" + "None" + "-heartbeat_at"] = ["kept"]
+    client._api._runs["me/other" + "None" + "-created_at"] = ["kept"]
     list(client.iter_runs("me", "p"))
-    assert client._api._runs["me/other" + "None" + "-heartbeat_at"] == ["kept"]
+    assert client._api._runs["me/other" + "None" + "-created_at"] == ["kept"]

@@ -42,7 +42,7 @@ class FakeClient:
         import threading
         self.job_gate = threading.Event()
         self.job_gate.set()  # tests clear it to hold a copy 'in progress'
-        self.groups, self.tags, self.names = {}, {}, {}
+        self.groups, self.tags, self.names, self.notes = {}, {}, {}, {}
         self.deleted = set()
         self.many_calls = []
         if api_key == "bad":
@@ -75,6 +75,7 @@ class FakeClient:
                 name=self.names.get(r.id, r.name),
                 group=self.groups.get(r.id, r.group),
                 tags=tuple(self.tags.get(r.id, r.tags)),
+                notes=self.notes.get(r.id, r.notes),
             )
 
     def console_lines(self, ref):
@@ -186,6 +187,7 @@ class FakeClient:
             name=self.names.get(ref.id, info.name),
             group=self.groups.get(ref.id, info.group),
             tags=tuple(self.tags.get(ref.id, info.tags)),
+            notes=self.notes.get(ref.id, info.notes),
         )
 
     def run_metadata(self, ref):
@@ -227,6 +229,14 @@ class FakeClient:
             raise RuntimeError("permission denied")
         self.writes.append(("group", ref.id, group))
         self.groups[ref.id] = group
+
+    def set_notes(self, ref, notes):
+        if self.fail_writes:
+            raise RuntimeError("permission denied")
+        notes = notes.strip()
+        self.writes.append(("notes", ref.id, notes))
+        self.notes[ref.id] = notes
+        return notes
 
     ESTIMATE = CopyEstimate(history_rows=1200, files=5, file_bytes=3 * 1024 * 1024,
                             artifacts=2, artifact_bytes=2 * 1024**3)

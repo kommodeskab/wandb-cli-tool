@@ -32,6 +32,7 @@ def summary_fields(
         ("Started", v(info and fmt_time(info.created_at), li)),
         ("Run time", v(info and fmt_duration(info.runtime_seconds(now)), li)),
         ("Group", v(info and info.group, li)),
+        ("Note", v(info and info.notes, li)),
         ("Host", v(meta and meta.host, lm)),
         ("GPU", v(meta and meta.gpu, lm)),
         ("CPU cores", v(meta and meta.cpu_cores, lm)),

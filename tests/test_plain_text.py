@@ -184,8 +184,8 @@ class HostilePair(Hostile):
     """Two runs whose names, groups, tags, config and metrics are all bracketed text."""
 
     RUNS = {("me", "alpha"): [
-        RunInfo("id1", RUN, "finished", "2024-05-01T09:00:00", "2024-05-01T08:00:00", GROUP, (TAG1, TAG2)),
-        RunInfo("id2", "[bold]other [/x]", "failed", "2024-05-01T09:00:00", "2024-05-01T08:00:00", "[/g2]", ()),
+        RunInfo("id1", RUN, "finished", "2024-05-01T09:00:00", "2024-05-01T08:00:00", GROUP, (TAG1, TAG2), "[bold]note [/x]"),
+        RunInfo("id2", "[bold]other [/x]", "failed", "2024-05-01T09:00:00", "2024-05-01T08:00:00", "[/g2]", (), "[/n2]"),
     ]}
 
     def run_details(self, ref):

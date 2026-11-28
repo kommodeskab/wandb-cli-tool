@@ -27,7 +27,10 @@ class CancellableDialog(ModalScreen):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
-        self._submit() if event.button.id == "ok" else self.dismiss(None)
+        self._submit() if event.button.id == "ok" else self._on_other_button(event.button.id)
+
+    def _on_other_button(self, button_id: str | None) -> None:
+        self.dismiss(None)
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -139,7 +142,6 @@ class GroupDialog(CancellableDialog):
         self._submit()
 
 
-
 def split_tags(text: str) -> list[str]:
     return list(dict.fromkeys(t.strip() for t in text.split(",") if t.strip()))
 
@@ -189,7 +191,6 @@ class TagsDialog(CancellableDialog):
         self._submit()
 
 
-
 class RenameDialog(CancellableDialog):
     """Edit a run's display name (Enter saves, Esc cancels). The run id never changes."""
 
@@ -224,6 +225,46 @@ class RenameDialog(CancellableDialog):
             self.dismiss(None)  # nothing to change, so nothing is written
         else:
             self.dismiss(name)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        self._submit()
+
+
+class NoteDialog(CancellableDialog):
+    """Add, edit or delete a run's note (Enter saves, Esc cancels). Empty string deletes."""
+
+    DEFAULT_CSS = """
+    NoteDialog > Vertical { width: 76; height: auto; border: round $accent; padding: 1 2; background: $surface; }
+    """
+
+    def __init__(self, current: str = "", allow_delete: bool = False) -> None:
+        super().__init__()
+        self.current = " ".join(current.splitlines()).strip()
+        self.allow_delete = allow_delete or bool(self.current)
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label("Edit note" if self.current else "Add note", markup=False)
+            yield Input(value=self.current, placeholder="Write a note…", id="note")
+            with Horizontal():
+                yield Button("Save", variant="primary", id="ok")
+                if self.allow_delete:
+                    yield Button("Delete note", variant="error", id="delete")
+                yield Button("Cancel", id="cancel")
+
+    def on_mount(self) -> None:
+        field = self.query_one("#note", Input)
+        field.focus()
+        if self.current:
+            field.select_all()
+
+    def _submit(self) -> None:
+        note = self.query_one("#note", Input).value.strip()
+        self.dismiss(None if note == self.current else note)
+
+    def _on_other_button(self, button_id: str | None) -> None:
+        self.dismiss("" if button_id == "delete" else None)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         event.stop()
@@ -319,7 +360,7 @@ class DeleteRunsDialog(TypeToConfirmDialog):
 
 
 class RunActionsDialog(CancellableDialog):
-    """What to do with the selected runs. Dismisses with "stop", "group", "tags" or "delete"."""
+    """What to do with the selected runs. Dismisses with "stop", "group", "tags", "note" or "delete"."""
 
     DEFAULT_CSS = """
     RunActionsDialog > Vertical { width: 60; height: auto; border: round $accent; padding: 1 2; background: $surface; }
@@ -338,6 +379,7 @@ class RunActionsDialog(CancellableDialog):
                 Option(f"Stop the running ones ({self.running})", id="stop", disabled=self.running == 0),
                 Option("Set group…", id="group"),
                 Option("Add tags…", id="tags"),
+                Option("Set note…", id="note"),
                 Option("Delete…", id="delete"),
                 id="actions",
             )

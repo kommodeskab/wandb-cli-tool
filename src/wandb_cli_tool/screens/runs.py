@@ -11,7 +11,7 @@ from textual.app import ComposeResult
 from textual.widgets import DataTable, Input
 
 from ..api import RunRef
-from ..formatting import fmt_duration, fmt_time
+from ..formatting import fmt_duration, fmt_time, truncate_middle, truncate_note
 from ..layout_store import project_key
 from ..pins import Pins, pinned_first
 from ..plain import plain
@@ -24,7 +24,7 @@ from .browse import CACHE_LIMIT, BrowseScreen, Item, items_from_cache
 from ..compare import MAX_RUNS
 from .compare import CompareScreen
 from .filterinput import FilterInput
-from .dialogs import ConfirmDialog, DeleteRunsDialog, GroupDialog, RunActionsDialog, SortDialog, TagsDialog
+from .dialogs import ConfirmDialog, DeleteRunsDialog, GroupDialog, NoteDialog, RunActionsDialog, SortDialog, TagsDialog
 from .run import RunScreen
 
 if TYPE_CHECKING:
@@ -41,6 +41,8 @@ STATE_STYLES = {
 
 BULK_WORKERS = 4  # writes in flight at once when an action covers several runs
 WATCH_SECONDS = 30  # how often a list with running runs checks for changes
+MAX_RUN_NAME_CHARS = 40
+MAX_NOTE_CHARS = 16
 
 
 class RunsScreen(BrowseScreen):
@@ -58,7 +60,7 @@ class RunsScreen(BrowseScreen):
         Binding("o", "open_in_browser", "Open in browser"),
     ]
     DEFAULT_CSS = "#filter { display: none; margin: 0 1; }"
-    columns = ("Run", "Status", "Started", "Run time", "Group", "Tags", "ID")
+    columns = ("Run", "Status", "Started", "Run time", "Group", "Tags", "Note", "ID")
     empty_text = "No runs in this project."
     app: "WandbCliApp"
 
@@ -74,7 +76,7 @@ class RunsScreen(BrowseScreen):
         self._watching = False  # a refresh started by the timer (not by the user) is under way
 
     def compose_before_table(self) -> ComposeResult:
-        yield FilterInput(placeholder="Filter: name, group, tag, status or id", id="filter")
+        yield FilterInput(placeholder="Filter: name, group, tag, note, status or id", id="filter")
 
     def prepare(self) -> None:
         self.sort_state = SortState.from_json(self.app.preferences.get("runs_sort"))
@@ -230,6 +232,15 @@ class RunsScreen(BrowseScreen):
             self.app.push_screen(
                 TagsDialog(tags, []), lambda t: self._maybe(t, "Add tags", lambda ref: client.add_tags(ref, t), targets)
             )
+        elif action == "note":
+            current = "" if len(targets) != 1 or targets[0].cells[6] == "—" else targets[0].cells[6]
+            allow_delete = any(t.cells[6] != "—" for t in targets)
+            self.app.push_screen(
+                NoteDialog(current, allow_delete=allow_delete),
+                lambda n: None if n is None else self._apply(
+                    "Set note" if n else "Delete note", lambda ref: client.set_notes(ref, n), targets
+                ),
+            )
         elif action == "delete":
             self.app.push_screen(
                 DeleteRunsDialog(
@@ -370,13 +381,13 @@ class RunsScreen(BrowseScreen):
     @staticmethod
     def _sort_value(item: Item, column: str):
         """The raw value of `column`. Rows cached before sorting existed carry none, so fall back
-        to what their cells show (run time is then unknown and sorts last)."""
+        to what their cells show (run time and last activity are then unknown and sort last)."""
         index = SORT_FIELDS.index(column)
         if index < len(item.sort):
             return item.sort[index]
-        cell = item.cells[{"name": 0, "status": 1, "started": 2, "group": 4, "tags": 5, "id": 6}.get(column, 3)]
-        if column == "runtime":
+        if column in ("runtime", "activity"):
             return None
+        cell = item.cells[{"name": 0, "status": 1, "started": 2, "group": 4, "tags": 5, "note": 6, "id": 7}[column]]
         if column == "status":
             return status_rank(cell)
         return None if cell == "—" else cell
@@ -418,6 +429,7 @@ class RunsScreen(BrowseScreen):
         for r in self.app.client.iter_runs(self.entity, self.project):
             if self._is_deleted(r.id):  # the server may still list a run that was just deleted
                 continue
+            note_line = " ".join(r.notes.split())
             cells = (
                 r.name,
                 r.state or "—",
@@ -425,24 +437,27 @@ class RunsScreen(BrowseScreen):
                 fmt_duration(r.runtime_seconds()),
                 r.group or "—",
                 ", ".join(r.tags) or "—",
+                note_line or "—",
                 r.id,
             )
             sort = (  # raw values, so run time sorts as a number and "—" cells count as empty
                 r.name, status_rank(r.state), r.created_at or None, r.runtime_seconds(),
-                r.group or None, ", ".join(r.tags) or None, r.id,
+                r.group or None, ", ".join(r.tags) or None, note_line or None, r.id, r.heartbeat_at or None,
             )
             yield Item(r.id, cells, r.version or "", sort)
 
     def render_cells(self, item: Item) -> tuple[RenderableType, ...]:
-        name, state, started, runtime, group, tags, run_id = item.cells
+        name, state, started, runtime, group, tags, note, run_id = item.cells
+        shown_name: RenderableType = truncate_middle(name, MAX_RUN_NAME_CHARS)
+        shown_note = truncate_note(note, MAX_NOTE_CHARS)
         if item.key in self.pinned or item.key in self.selected:
-            name = Text.assemble(
+            shown_name = Text.assemble(
                 *([("★ ", "bold yellow")] if item.key in self.pinned else []),
                 *([("✓ ", "bold green")] if item.key in self.selected else []),
-                name,
+                shown_name,
             )
         status = Text("● " + state if state == "running" else state, style=STATE_STYLES.get(state, ""))
-        return (name, status, started, Text(runtime, justify="right"), group, tags, run_id)
+        return (shown_name, status, started, Text(runtime, justify="right"), group, tags, shown_note, run_id)
 
     @property
     def _cache_key(self) -> str:

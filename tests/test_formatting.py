@@ -1,7 +1,9 @@
 from datetime import datetime
 
 from wandb_cli_tool.api import RunInfo
-from wandb_cli_tool.formatting import fmt_count, fmt_duration, fmt_time, parse_time
+from wandb_cli_tool.formatting import (
+    fmt_count, fmt_duration, fmt_time, parse_time, truncate_middle, truncate_note,
+)
 
 
 def test_fmt_duration_uses_two_units_at_most():
@@ -38,3 +40,20 @@ def test_runtime_runs_to_now_when_running_else_to_last_heartbeat():
     assert RunInfo("i", "n", "finished", "", start).runtime_seconds(now) is None
     assert RunInfo("i", "n", "finished", beat, "").runtime_seconds(now) is None
     assert RunInfo("i", "n", "finished", start, beat).runtime_seconds(now) == 0  # clamped
+
+
+def test_truncate_middle_preserves_start_and_end_within_limit():
+    short = "x" * 40
+    assert truncate_middle(short, 40) == short
+    long_name = "start_of_experiment_alpha_beta_gamma_delta_end_of_name"
+    shown = truncate_middle(long_name, 40)
+    assert len(shown) == 40
+    assert shown == "start_of_experiment..._delta_end_of_name"
+
+
+def test_truncate_note_collapses_lines_and_caps_at_16_chars():
+    assert truncate_note("") == truncate_note("   \n  ") == "—"
+    assert truncate_note("short note") == "short note"
+    assert truncate_note("1234567890123456") == "1234567890123456"
+    assert truncate_note("line 1\nline 2  with   extra") == "line 1 line 2..."
+    assert len(truncate_note("line 1\nline 2  with   extra")) <= 16

@@ -58,3 +58,27 @@ def fmt_size(n: int | None) -> str:
             return f"{int(size)} B" if unit == "B" else f"{size:.1f} {unit}"
         size /= 1024
     return f"{n} B"
+
+
+def truncate_middle(text: str, max_len: int = 40, ellipsis: str = "...") -> str:
+    """Keep the start and end of `text` within `max_len` characters."""
+    if len(text) <= max_len:
+        return text
+    if max_len <= len(ellipsis):
+        return text[:max_len]
+    keep = max_len - len(ellipsis)
+    head = (keep + 1) // 2
+    tail = keep // 2
+    return f"{text[:head]}{ellipsis}{text[-tail:]}" if tail else f"{text[:head]}{ellipsis}"
+
+
+def truncate_note(text: str, max_len: int = 16, ellipsis: str = "...") -> str:
+    """Collapse a run note onto one line and cap it at `max_len` characters (or '—' if empty)."""
+    one_line = " ".join(text.split())
+    if not one_line:
+        return "—"
+    if len(one_line) <= max_len:
+        return one_line
+    if max_len <= len(ellipsis):
+        return one_line[:max_len]
+    return one_line[: max_len - len(ellipsis)].rstrip() + ellipsis

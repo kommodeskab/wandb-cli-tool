@@ -308,15 +308,15 @@ async def test_run_list_shows_status_start_runtime_group_and_id(make_app):
         await settle(pilot, 4)
         table = app.screen.query_one("#items", DataTable)
         assert [str(c.label) for c in table.columns.values()] == [
-            "Run", "Status", "Started", "Run time", "Group", "Tags", "ID"
+            "Run", "Status", "Started ↓", "Run time", "Group", "Tags", "Note", "ID"
         ]
         # running: runtime is measured until now, so only check its shape here
         running = cell_text(table, 0)
         assert running[:3] == ["run-1", "● running", "2024-05-01 10:30"]
         assert running[3].endswith(("d", "h", "m", "s")) or "d " in running[3] or "h " in running[3]
-        assert running[4:] == ["sweep-a", "baseline, v2", "id1"]
-        assert cell_text(table, 1) == ["run-2", "finished", "2024-05-01 08:00", "1h 00m", "—", "—", "id2"]
-        assert cell_text(table, 2) == ["run-3", "failed", "2024-04-30 09:00", "5s", "sweep-b", "v2", "id3"]
+        assert running[4:] == ["sweep-a", "baseline, v2", "—", "id1"]
+        assert cell_text(table, 1) == ["run-2", "finished", "2024-05-01 08:00", "1h 00m", "—", "—", "—", "id2"]
+        assert cell_text(table, 2) == ["run-3", "failed", "2024-04-30 09:00", "5s", "sweep-b", "v2", "—", "id3"]
 
 
 async def test_duplicate_rows_from_shifting_pages_are_shown_once(make_app):

@@ -8,6 +8,7 @@ from datetime import datetime
 from functools import partial
 from typing import TYPE_CHECKING, Callable, TypeVar
 
+from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -22,7 +23,7 @@ from ..charts import (
 )
 from ..images import ImageInfo, ImageSeries, ImageStep
 from ..layout_store import project_key
-from ..plain import plain
+from ..plain import plain, plain_title
 from ..refresh import AUTO_REFRESH_SECONDS, label as interval_label
 from ..series import Point, batches, extract_points, is_number, last_values
 from ..tables import TableData, TableInfo
@@ -96,7 +97,7 @@ class ChartsPane(ChartEditing, Vertical):
         self.chart_layout: ChartLayout | None = None
         self._status_base = ""
         self.selected = 0
-        self._panel_labels: list[str] = []
+        self._panel_labels: list[tuple[bool, str]] = []
         self._shown_panel: int | None = None
         self._cache: dict[tuple[bool, str, str], list[Point]] = {}
         self._render_lock = asyncio.Lock()
@@ -334,11 +335,19 @@ class ChartsPane(ChartEditing, Vertical):
     # ---- rendering -----------------------------------------------------
     def _refresh_panel_list(self) -> None:
         options = self.query_one("#panels", OptionList)
-        labels = [f"{p.name} ({len(p.charts)})" for p in self.panels]
+        labels = [
+            (bool(self.chart_layout and self.chart_layout.is_panel_pinned(i)), f"{p.name} ({len(p.charts)})")
+            for i, p in enumerate(self.panels)
+        ]
         if labels != self._panel_labels:  # an unchanged list (most refreshes) is not redrawn
             self._panel_labels = labels
             options.clear_options()
-            options.add_options([Option(plain(text), id=str(i)) for i, text in enumerate(labels)])
+            options.add_options(
+                [
+                    Option(Text.assemble(("★ ", "bold yellow"), text) if pinned else plain(text), id=str(i))
+                    for i, (pinned, text) in enumerate(labels)
+                ]
+            )
         if self.panels:
             self.selected = min(self.selected, len(self.panels) - 1)
             options.highlighted = self.selected
@@ -359,6 +368,9 @@ class ChartsPane(ChartEditing, Vertical):
                 await container.mount(Static(hint, markup=False))
                 return
             views = [make_chart_widget(spec, i) for i, spec in enumerate(panel.charts)]
+            for i, view in enumerate(views):
+                if self.chart_layout and self.chart_layout.is_chart_pinned(self.selected, i):
+                    view.border_title = plain_title(f"★ {view.spec.title}")
             await container.mount_all(views)
             self._load_views(views)
             if focus is not None:
@@ -372,6 +384,8 @@ class ChartsPane(ChartEditing, Vertical):
         if event.option_index != self._shown_panel:
             self.selected = event.option_index
             await self._show_panel()
+            if self.is_attached:
+                self.screen.refresh_bindings()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         event.stop()

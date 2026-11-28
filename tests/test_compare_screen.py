@@ -721,7 +721,7 @@ async def test_the_filter_and_pin_keys_belong_to_metrics_and_config_only():
         assert screen.check_action("filter", ()) is True and screen.check_action("pin", ()) is True
         await pilot.press("4")
         await settle(pilot)
-        assert screen.check_action("pin", ()) is False
+        assert screen.check_action("filter", ()) is False and screen.check_action("pin", ()) is True
 
 
 # ---- loading the plots of a panel ------------------------------------------------------------------------

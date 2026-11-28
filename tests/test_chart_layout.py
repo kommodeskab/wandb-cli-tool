@@ -203,3 +203,90 @@ def test_default_location_follows_the_config_directory(tmp_path, monkeypatch):
 
     monkeypatch.setenv(config.CONFIG_DIR_ENV, str(tmp_path / "cfg"))
     assert LayoutStore().path == tmp_path / "cfg" / "chart_layouts.json"
+
+
+# ---- panel & chart pinning -----------------------------------------------------------
+
+
+def test_panel_pinning_moves_panels_first_in_pin_order_and_unpins():
+    layout = ChartLayout(default())
+    assert [p.name for p in layout.panels] == ["System", "trainer", "Other"]
+    assert not layout.is_panel_pinned(2)
+
+    assert layout.toggle_pin_panel(2) == 0  # Other -> top
+    assert [p.name for p in layout.panels] == ["Other", "System", "trainer"]
+    assert layout.is_panel_pinned(0) and layout.is_customized
+
+    assert layout.toggle_pin_panel(2) == 1  # trainer -> second (pin order)
+    assert [p.name for p in layout.panels] == ["Other", "trainer", "System"]
+
+    assert layout.toggle_pin_panel(0) == 2  # unpin Other -> back to default position
+    assert [p.name for p in layout.panels] == ["trainer", "System", "Other"]
+    layout.toggle_pin_panel(0)
+    assert not layout.is_customized
+
+
+def test_chart_pinning_works_for_generated_and_added_charts_and_survives_edits_and_deletes():
+    layout = ChartLayout(default())
+    trainer = layout.index_of("trainer")
+    added = ChartSpec("acc")
+    added_idx = layout.add_chart(trainer, added)
+    assert [c.y for c in layout.panels[trainer].charts] == ["trainer/loss", "trainer/steps", "acc"]
+
+    # Pin the added chart -> moves to top
+    assert layout.toggle_pin_chart(trainer, added_idx) == 0
+    assert layout.is_chart_pinned(trainer, 0)
+    assert [c.y for c in layout.panels[trainer].charts] == ["acc", "trainer/loss", "trainer/steps"]
+
+    # Pin a generated chart -> moves after the first pinned chart
+    assert layout.toggle_pin_chart(trainer, 2) == 1
+    assert [c.y for c in layout.panels[trainer].charts] == ["acc", "trainer/steps", "trainer/loss"]
+
+    # Editing a pinned generated chart and a pinned added chart preserves both pins
+    layout.set_chart(trainer, 1, ChartSpec("trainer/steps", "acc"))
+    layout.set_chart(trainer, 0, ChartSpec("acc", "trainer/loss"))
+    assert [c.y for c in layout.panels[trainer].charts] == ["acc", "trainer/steps", "trainer/loss"]
+    assert layout.panels[trainer].charts[0].x == "trainer/loss"
+    assert layout.panels[trainer].charts[1].x == "acc"
+
+    # Adding another added chart, pinning it, then deleting the first added chart shifts a:1 -> a:0
+    added2 = ChartSpec("other/z")
+    idx2 = layout.add_chart(trainer, added2)
+    assert layout.toggle_pin_chart(trainer, idx2) == 2
+    layout.remove_chart(trainer, 0)  # removes original a:0 ("acc")
+    assert [c.y for c in layout.panels[trainer].charts] == ["trainer/steps", "other/z", "trainer/loss"]
+    assert layout.is_chart_pinned(trainer, 0) and layout.is_chart_pinned(trainer, 1)
+    assert layout.custom.pinned_charts["trainer"] == ["g:0:trainer/steps", "a:0"]
+
+    # Removing a pinned generated chart cleans its pin; removing the panel cleans all pins
+    layout.remove_chart(trainer, 0)
+    assert layout.custom.pinned_charts["trainer"] == ["a:0"]
+    layout.toggle_pin_panel(trainer)
+    layout.remove_panel(layout.index_of("trainer"))
+    assert "trainer" not in layout.custom.pinned_panels
+    assert "trainer" not in layout.custom.pinned_charts
+
+    layout.reset()
+    assert not layout.is_customized
+
+
+def test_pin_serialization_roundtrip_and_malformed_data():
+    custom = Customization(
+        pinned_panels=["Other", "trainer"],
+        pinned_charts={"trainer": ["g:0:trainer/steps", "a:0"]},
+    )
+    loaded = Customization.from_json(json.loads(json.dumps(custom.to_json())))
+    assert loaded == custom
+
+    # Old files without pin fields still load cleanly
+    assert Customization.from_json({"panels": ["mine"]}).pinned_panels == []
+    assert Customization.from_json({"panels": ["mine"]}).pinned_charts == {}
+
+    # Malformed pin data is ignored cleanly
+    bad = {
+        "pinned_panels": ["ok", "", 123, "ok", None],
+        "pinned_charts": {"p": ["g:0:a", 5, "", "g:0:a"], 9: ["x"], "q": "bad"},
+    }
+    cleaned = Customization.from_json(bad)
+    assert cleaned.pinned_panels == ["ok"]
+    assert cleaned.pinned_charts == {"p": ["g:0:a"]}

@@ -16,7 +16,7 @@ from .chart_dialogs import (
 )
 from .dialogs import ConfirmDialog, NewPanelDialog
 
-EDIT_ACTIONS = ("new_panel", "add_chart", "chart_options", "delete_item", "reset_layout")
+EDIT_ACTIONS = ("new_panel", "add_chart", "chart_options", "pin_item", "delete_item", "reset_layout")
 
 
 class ChartEditing:
@@ -35,7 +35,7 @@ class ChartEditing:
             return bool(self.ready and self.panels)
         if action == "chart_options":
             return self._focused_chart() is not None
-        if action == "delete_item":
+        if action in ("delete_item", "pin_item"):
             return self._focused_chart() is not None or (
                 bool(self.ready and self.panels) and self._panel_list_focused()
             )
@@ -44,6 +44,15 @@ class ChartEditing:
         return True
 
     def chart_key_label(self, action: str) -> str | None:
+        if action == "pin_item":
+            focused = self._focused_chart()
+            if focused is not None and self.chart_layout:
+                noun = {TABLE: "table", IMAGE: "images", AUDIO: "audio"}.get(focused[0].kind, "chart")
+                verb = "Unpin" if self.chart_layout.is_chart_pinned(self.selected, focused[1]) else "Pin"
+                return f"{verb} {noun}"
+            if self.ready and self.panels and self.chart_layout and self._panel_list_focused():
+                return "Unpin panel" if self.chart_layout.is_panel_pinned(self.selected) else "Pin panel"
+            return "Pin"
         if action != "delete_item":
             return None
         focused = self._focused_chart()
@@ -127,6 +136,26 @@ class ChartEditing:
         self._save_layout()
         self._refresh_panel_list()
         await self._show_panel(focus=index)
+
+    async def action_pin_item(self) -> None:
+        """Pin the focused chart to the top of its panel, or the selected panel to the top of the list."""
+        if not self.ready or not self.chart_layout:
+            return
+        focused = self._focused_chart()
+        if focused is not None:
+            _, index = focused
+            new_index = self.chart_layout.toggle_pin_chart(self.selected, index)
+            self._save_layout()
+            self._refresh_panel_list()
+            await self._show_panel(focus=new_index)
+            self._update_status()
+            return
+        if self.panels and self._panel_list_focused():
+            new_panel = self.chart_layout.toggle_pin_panel(self.selected)
+            self.selected = new_panel
+            self._shown_panel = new_panel
+            self._save_layout()
+            self._refresh_panel_list()
 
     def action_delete_item(self) -> None:
         """Delete the focused chart/table/image, or the selected panel when the panel list has focus."""
