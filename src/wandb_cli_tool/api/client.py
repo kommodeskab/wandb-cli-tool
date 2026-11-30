@@ -12,7 +12,7 @@ from typing import Any, Iterator, Protocol
 from ..formatting import parse_time
 from ..series import Point, extract_points, numeric_values, plottable_keys
 from ..audio import AudioInfo, audio_entries, parse_audio_steps
-from ..images import MAX_IMAGE_STEPS, MAX_SCAN_ROWS, ImageInfo, ImageSeries, image_entries, parse_image_steps
+from ..images import MAX_IMAGE_STEPS, ImageInfo, ImageSeries, image_entries, parse_image_steps
 from ..tables import MAX_TABLE_BYTES, TableData, TableInfo, parse_table, table_entries
 from .models import (  # noqa: F401  (safe_relative_path is re-exported)
     CopyEstimate, FileInfo, ProjectInfo, RunInfo, RunMetadata, RunRef, download_run_file, is_inside,
@@ -51,6 +51,11 @@ query ProjectsActivity($entity: String, $cursor: String, $perPage: Int = 100, $r
 }
 """
 RUNNING_FILTER = json.dumps({"state": "running"})
+
+def _mark_sampled(series: ImageSeries, more: bool) -> ImageSeries:
+    """`more`: the history had more rows than were returned, so how many steps there are is unknown."""
+    return ImageSeries(series.steps, None) if more else series
+
 
 def last_run_at(node: dict[str, Any]) -> str:
     edges = ((node.get("runs") or {}).get("edges")) or []
@@ -331,28 +336,27 @@ class WandbApiClient:
     def run_images(self, ref: RunRef) -> list[ImageInfo]:
         return image_entries(self._run(ref).summary_metrics)
 
-    def _key_rows(self, ref: RunRef, key: str):
-        run = self._run(ref)
-        try:
-            for n, row in enumerate(run.scan_history(keys=[key], page_size=500)):
-                if n >= MAX_SCAN_ROWS:  # a bound, so one huge run cannot stall the screen
-                    return
-                yield row
-            return
-        except Exception:
-            if not hasattr(run, "history"):
-                raise
-        for row in run.history(keys=[key], x_axis="_step", samples=MAX_IMAGE_STEPS, pandas=False):
-            yield row
+    def _key_rows(self, ref: RunRef, key: str) -> tuple[list[dict[str, Any]], bool]:
+        """The history rows that logged `key`, in ONE request, and whether there were more than could be
+        returned. Never `scan_history`: in this SDK it first exports the run's whole history and then
+        walks every step range page by page, which took seconds to minutes per key and run.
+        `sampledHistory` returns every row with the key when there are at most `samples` of them,
+        otherwise an even sample of that many."""
+        limit = MAX_IMAGE_STEPS + 1  # one more than is shown: receiving it means the steps were sampled
+        rows = self._run(ref).history(keys=[key], x_axis="_step", samples=limit, pandas=False)
+        rows = [r for r in rows if isinstance(r, dict)]
+        return rows, len(rows) >= limit
 
     def image_steps(self, ref: RunRef, key: str) -> ImageSeries:
-        return parse_image_steps(self._key_rows(ref, key), key)
+        rows, more = self._key_rows(ref, key)
+        return _mark_sampled(parse_image_steps(rows, key), more)
 
     def run_audios(self, ref: RunRef) -> list[AudioInfo]:
         return audio_entries(self._run(ref).summary_metrics)
 
     def audio_steps(self, ref: RunRef, key: str) -> ImageSeries:
-        return parse_audio_steps(self._key_rows(ref, key), key)
+        rows, more = self._key_rows(ref, key)
+        return _mark_sampled(parse_audio_steps(rows, key), more)
 
     def table_data(self, ref: RunRef, path: str) -> TableData:
         if not (safe_relative_path(path) and path.endswith(".table.json")):

@@ -33,6 +33,7 @@ from ..compare import (
 )
 from ..audio import AudioInfo
 from ..images import ImageInfo, ImageSeries, ImageStep
+from ..imageview import FrameRequest
 from ..tables import TableData, TableInfo
 from ..layout_store import project_key
 from ..pins import Pins, matches_filter, pinned_first
@@ -46,7 +47,7 @@ from .compare_widgets import (
     CompareAudioView, CompareBarView, CompareBase, CompareImageView, ComparePlotView, CompareTableView,
 )
 from .audiofetch import fetch_audio
-from .imagefetch import fetch_image
+from .imagefetch import Superseded, fetch_frame
 from .filterinput import FilterInput
 from .keybar import KeyBar
 
@@ -939,20 +940,35 @@ class CompareScreen(ChartEditing, Screen):
         token = view.token()
         for run in range(len(self.runs)):
             step = view.step_for(run)
-            if step is not None:
-                self._fetch_image(view, run, step, min(view.sub, len(step.paths) - 1), token)
+            if step is not None and view.needs(run):  # only the runs whose picture changes
+                sub = min(view.sub, len(step.paths) - 1)
+                self._fetch_image(view, run, step, sub, token, view.frame_request(run))
 
     @work(thread=True, group="images")
-    def _fetch_image(self, view: CompareImageView, run: int, step: ImageStep, sub: int, token: tuple[int, int]) -> None:
+    def _fetch_image(
+        self,
+        view: CompareImageView,
+        run: int,
+        step: ImageStep,
+        sub: int,
+        token: tuple[int, int],
+        request: FrameRequest | None,
+    ) -> None:
         worker = get_current_worker()
+
+        def wanted() -> bool:
+            return not worker.is_cancelled and view.wants(token)
+
         try:
-            thumb, original = fetch_image(self.app, self.runs[run][0], step, sub)
+            thumb, original, frame = fetch_frame(self.app, self.runs[run][0], step, sub, request, wanted)
+        except Superseded:
+            return
         except Exception as exc:
             if not worker.is_cancelled:
                 self.app.call_from_thread(view.fail, run, str(exc), token)
             return
-        if not worker.is_cancelled:
-            self.app.call_from_thread(view.show_image, run, thumb, token, original)
+        if wanted():
+            self.app.call_from_thread(view.show_image, run, thumb, token, original, frame)
 
     def _load_audio(self, view: CompareAudioView, keep_position: bool = False) -> None:
         key = view.chart.metric
@@ -1003,19 +1019,25 @@ class CompareScreen(ChartEditing, Screen):
         token = view.token()
         for run in range(len(self.runs)):
             step = view.step_for(run)
-            if step is not None:
+            if step is not None and view.needs(run):  # only the runs whose clip changes
                 self._fetch_clip(view, run, step, min(view.sub, len(step.paths) - 1), token)
 
     @work(thread=True, group="audio")
     def _fetch_clip(self, view: CompareAudioView, run: int, step: ImageStep, sub: int, token: tuple[int, int]) -> None:
         worker = get_current_worker()
+
+        def wanted() -> bool:
+            return not worker.is_cancelled and view.wants(token)
+
         try:
-            path, waveform, note = fetch_audio(self.app, self.runs[run][0], step, sub)
+            path, waveform, note = fetch_audio(self.app, self.runs[run][0], step, sub, wanted)
+        except Superseded:
+            return
         except Exception as exc:
             if not worker.is_cancelled:
                 self.app.call_from_thread(view.fail, run, str(exc), token)
             return
-        if not worker.is_cancelled:
+        if wanted():
             self.app.call_from_thread(view.show_clip, run, path, waveform, token, note)
 
     # ---- focus -----------------------------------------------------------------------

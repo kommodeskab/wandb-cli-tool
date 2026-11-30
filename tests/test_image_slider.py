@@ -17,6 +17,7 @@ from wandb_cli_tool.layout_store import LayoutStore, project_key
 from wandb_cli_tool.media import MAX_IMAGE_BYTES
 from wandb_cli_tool.screens.chart_dialogs import ImageDialog
 from wandb_cli_tool.screens.chart_widgets import ImageChartView, StepSlider
+from wandb_cli_tool.screens.image_viewer import ZoomableImage
 
 SIZE = (130, 50)
 
@@ -73,7 +74,8 @@ async def test_the_image_dialog_lists_the_keys_and_the_newest_step_is_shown_firs
         assert view.cursor.index == 3 and view.current_step.step == 40  # the newest of 10, 20, 30, 40
         assert "step 40 · 4/4 · caption 40" in info(view)
         assert view.path is not None and view.path.name == Path(path_of("samples", 40)).name
-        assert view.query_one("#img").image == view.path  # and that file is what is drawn
+        zoom = view.query_one("#zoom-img", ZoomableImage)
+        assert zoom.path == view.path and view.query_one("#img").image is zoom._frame.image  # and that file is drawn
         assert app.client.downloads == [path_of("samples", 40)] and app.client.image_step_calls == ["samples"]
         assert view.query_one("#slider", StepSlider).index == 3
 
@@ -175,7 +177,8 @@ async def test_a_slow_response_for_a_step_you_left_does_not_replace_the_current_
         await pilot.pause(1.0)  # the slow download for step 20 finishes now
         await settle(pilot, 4)
         assert view.path.name == Path(path_of("samples", 10)).name and "step 10" in info(view)
-        assert view.query_one("#img").image == view.path
+        zoom = view.query_one("#zoom-img", ZoomableImage)
+        assert zoom.path == view.path and view.query_one("#img").image is zoom._frame.image  # step 10's frame
 
 
 async def test_a_failed_download_is_shown_and_the_slider_keeps_working(make_app):
@@ -226,7 +229,9 @@ async def test_big_images_are_shown_as_a_screen_sized_copy(make_app, monkeypatch
         assert view.path.name.endswith(".thumb1600.png")
         with Image.open(view.path) as im:
             assert im.size == (1600, 1200)  # fast to draw; the original stays in the cache untouched
-        assert view.query_one("#img").image == view.path
+        frame = view.query_one("#zoom-img", ZoomableImage)._frame
+        assert view.query_one("#img").image is frame.image and frame.source_size == (1600, 1200)
+        assert frame.image.width < 1600  # scaled for the chart in the worker, not on the UI thread
 
 
 async def test_downloaded_images_are_reused_when_you_come_back_to_a_step(make_app):

@@ -629,9 +629,17 @@ class ImageChartView(ChartBase, Vertical):
             self._debounce.stop()
             self._debounce = None
         if immediate:
-            self.post_message(self.Wanted(self))
+            self._post_wanted()
         else:
-            self._debounce = self.set_timer(DEBOUNCE, lambda: self.post_message(self.Wanted(self)))
+            self._debounce = self.set_timer(DEBOUNCE, self._post_wanted)
+
+    def _post_wanted(self, wait_for_size: bool = True) -> None:
+        """Ask for the image. A chart that was just added has no size yet: then wait for one refresh, so the
+        worker can prepare the image at its final size instead of the UI thread decoding and scaling it."""
+        if wait_for_size and self.is_attached and self.frame_request() is None:
+            self.call_after_refresh(self._post_wanted, False)
+        elif self.is_attached:
+            self.post_message(self.Wanted(self))
 
     def _update_info(self) -> None:
         step = self.current_step
@@ -650,19 +658,27 @@ class ImageChartView(ChartBase, Vertical):
             if step.caption(self.sub):
                 parts.append(step.caption(self.sub))
             if self.series and self.series.sampled:
-                parts.append(f"sampled: {len(self.steps):,} of {self.series.total:,} steps")
+                parts.append(self.series.sampled_note)
             text = " · ".join(parts)
         self.query_one("#img-info", Static).update(plain(text))
         self.border_subtitle = ""
         self.refresh_bindings()  # "[" / "]" only apply to a step with several images
 
     # ---- results from the screen -----------------------------------------------------------
-    def show_image(self, path: Path, key: tuple[int, int], original: Path | None = None) -> None:
+    def frame_request(self):
+        """For the worker: the size the image will be drawn at (read on the UI thread)."""
+        return self.query_one("#zoom-img", ZoomableImage).frame_request() if self.is_attached else None
+
+    def wants(self, key: tuple[int, int]) -> bool:
+        """Still showing (or about to show) `key`? Safe to ask from a worker thread."""
+        return self._wanted == key and self.is_attached
+
+    def show_image(self, path: Path, key: tuple[int, int], original: Path | None = None, frame=None) -> None:
         if not self.is_attached or key != self._wanted:  # the slider has moved on or the view was removed
             return
         full_path = original or path
         try:
-            self.query_one("#zoom-img", ZoomableImage).set_image(path, full_path)
+            self.query_one("#zoom-img", ZoomableImage).set_image(path, full_path, frame)
         except IMAGE_ERRORS as exc:
             self.path = self.full_path = self._shown = None
             self.fail(f"Could not read image: {exc}", key)

@@ -14,10 +14,10 @@ from textual.message import Message
 from textual.screen import Screen
 from textual.widgets import Header, Static
 from ..images import IMAGE_ERRORS
-from ..imageview import ImageViewport, render_crop
+from ..imageview import Frame, FrameRequest, ImageViewport, render_crop
 from ..plain import plain
 from .keybar import KeyBar
-from .sixelimage import BEST_IMAGE
+from .sixelimage import BEST_IMAGE, SafeSixelImage
 
 DRAG_THROTTLE_S = 0.05  # coalesce rapid mouse-move frames while dragging
 SETTLE_DELAY_S = 0.12  # snap to full crispness after drag pauses
@@ -66,7 +66,8 @@ class ZoomableImage(Vertical):
         self._size_provider = size_provider
         self.path: Path | None = None
         self.full_path: Path | None = None
-        self._source = None
+        self._source = None  # the decoded file, only once zooming/cropping (or a size change) needs it
+        self._frame: Frame | None = None  # a fitted image prepared in a worker for this widget
         self._dragging = False
         self._last_xy: tuple[int, int] = (0, 0)
         self._drag_timer = None
@@ -82,7 +83,9 @@ class ZoomableImage(Vertical):
 
     @property
     def source_size(self) -> tuple[int, int] | None:
-        return self._source.size if self._source is not None else None
+        if self._source is not None:
+            return self._source.size
+        return self._frame.source_size if self._frame is not None else None
 
     def _stop_timers(self) -> None:
         if self._drag_timer is not None:
@@ -94,17 +97,32 @@ class ZoomableImage(Vertical):
 
     def on_unmount(self) -> None:
         self._stop_timers()
+        self._drop_source()
+
+    def _drop_source(self) -> None:
         if self._source is not None:
             self._source.close()
             self._source = None
 
-    def set_image(self, path: Path | None, full_path: Path | None = None) -> None:
-        from PIL import Image as PILImage
+    def frame_request(self) -> FrameRequest | None:
+        """What a worker needs to prepare a fitted frame for this widget, or None if it has no size yet.
+        Read on the UI thread when an image is asked for."""
+        vp_w, vp_h = self._viewport_size()
+        if vp_w <= 0 or vp_h <= 0:
+            return None
+        cell_w, cell_h = _cell_pixels()
+        background = None
+        if issubclass(self._widget_cls, SafeSixelImage):
+            _, color = self.background_colors
+            background = (color.r, color.g, color.b, color.a)
+        return FrameRequest(vp_w, vp_h, cell_w, cell_h, background)
 
+    def set_image(self, path: Path | None, full_path: Path | None = None, frame: Frame | None = None) -> None:
+        """Show `path`. With a `frame` made for this widget's current size (`frame_request`), nothing is
+        decoded or scaled here; otherwise (or once zoomed) the file is decoded on this thread."""
         self._stop_timers()
-        if self._source is not None:
-            self._source.close()
-            self._source = None
+        self._drop_source()
+        self._frame = frame
         self.path = path
         self.full_path = full_path or path
         if path is None:
@@ -112,26 +130,34 @@ class ZoomableImage(Vertical):
             if img is not None:
                 img.image = None
             return
-        with PILImage.open(path) as im:
-            self._source = im.copy()
+        if frame is None:
+            self._load_source()
         if self.content_size.width > 0 and self.content_size.height > 0:
             self.render_view()
         else:
-            img = self.image_widget
-            if img is not None:
-                img.image = path
+            # Not laid out yet: draw once there is a size (here or in on_resize). Handing the image to the
+            # widget without a size let the renderer size it from its pixels, and a tiny image (8x8)
+            # became 1x0 cells, which raised inside the renderer and brought the whole app down.
             self.call_after_refresh(self.render_view)
+
+    def _load_source(self) -> bool:
+        """Decode the file for zooming/cropping (on this thread). False if there is nothing to decode."""
+        from PIL import Image as PILImage
+
+        if self._source is None and self.path is not None:
+            with PILImage.open(self.path) as im:
+                self._source = im.copy()
+        return self._source is not None
 
     async def set_widget_cls(self, widget_cls) -> None:
         self._widget_cls = widget_cls
         await self.remove_children()
         widget = widget_cls(None, id="img")
         await self.mount(widget)
-        if self._source is not None:
+        if self._source is not None or self._frame is not None:
             if self.content_size.width > 0 and self.content_size.height > 0:
                 self.render_view()
             else:
-                widget.image = self.path
                 self.call_after_refresh(self.render_view)
 
     def _viewport_size(self) -> tuple[int, int]:
@@ -145,13 +171,25 @@ class ZoomableImage(Vertical):
         return vp_w, vp_h
 
     def render_view(self, draft: bool = False) -> None:
-        if self._source is None or not self.is_attached:
+        if (self._source is None and self._frame is None) or not self.is_attached:
             return
         vp_w, vp_h = self._viewport_size()
         if vp_w <= 0 or vp_h <= 0:
             return
         img = self.image_widget
         if img is None:
+            return
+        frame = self._frame
+        if frame is not None and self.viewport.zoom == 1.0 and frame.request == self.frame_request():
+            # Made in a worker for exactly this size: no decoding, scaling or (sixel) encoding here.
+            img.styles.width, img.styles.height = frame.disp
+            if img.image is not frame.image:
+                img.image = frame.image
+            return
+        try:
+            if not self._load_source():
+                return
+        except IMAGE_ERRORS:
             return
         cell_w, cell_h = _cell_pixels()
         plan = self.viewport.plan(self._source.width, self._source.height, vp_w, vp_h, cell_w, cell_h)
@@ -164,7 +202,7 @@ class ZoomableImage(Vertical):
         img.refresh(layout=True)
 
     def on_resize(self) -> None:
-        if self._source is not None and self.content_size.width > 0 and self.content_size.height > 0:
+        if (self._source is not None or self._frame is not None) and self.content_size.width > 0 and self.content_size.height > 0:
             self.render_view()
 
     # ---- mouse dragging & optional wheel zoom ---------------------------------------------------

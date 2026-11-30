@@ -9,7 +9,7 @@ requires-python = ">=3.10"
 dependencies = [
     "platformdirs>=4.12.4",
     "textual>=8.2.8",
-    "textual-image>=0.12.0",
+    "textual-image[numpy]>=0.12.0",  # numpy: the sixel encoder is about twice as fast
     "textual-plotext>=1.0.1",
     "wandb>=0.31.2",
 ]

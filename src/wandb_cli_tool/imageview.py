@@ -138,6 +138,49 @@ class ImageViewport:
         return CropPlan(disp_w, disp_h, box, box == (0, 0, img_w, img_h))
 
 
+@dataclass(frozen=True)
+class FrameRequest:
+    """Where a fitted (not zoomed) image will be drawn: the area in cells and the pixels per cell.
+    `background` is set when the widget draws sixels, so the frame is sixel-encoded in advance."""
+
+    vp_w: int
+    vp_h: int
+    cell_w: int
+    cell_h: int
+    background: tuple | None = None
+
+
+@dataclass(frozen=True)
+class Frame:
+    """An image already scaled to exactly the pixels its widget draws, made off the UI thread."""
+
+    image: "PILImage.Image"
+    source_size: tuple[int, int]  # the file's own size
+    disp: tuple[int, int]  # widget size in cells
+    request: FrameRequest
+
+
+def prepare_frame(path, request: FrameRequest) -> Frame:
+    """Decode `path` and scale it to fit `request`'s area. Slow (decoding, resampling): call it in a
+    worker thread. Raises IMAGE_ERRORS if the file is not a readable image."""
+    from PIL import Image
+
+    with Image.open(path) as im:
+        source_size = im.size
+        plan = ImageViewport().plan(*source_size, request.vp_w, request.vp_h, request.cell_w, request.cell_h)
+        target = (max(1, plan.disp_w * request.cell_w), max(1, plan.disp_h * request.cell_h))
+        if request.background is None and (target[0] > source_size[0] or target[1] > source_size[1]):
+            # Not encoded in advance: the renderer scales it anyway, so a small image is never enlarged
+            # here (an enlarged copy only makes every redraw slower).
+            target = source_size
+        im.draft("RGB", target)  # JPEGs decode at reduced size
+        im.load()
+        if im.mode not in ("RGB", "RGBA"):
+            im = im.convert("RGBA" if "A" in im.getbands() or "transparency" in im.info else "RGB")
+        image = im.resize(target, Image.Resampling.BILINEAR, reducing_gap=3.0) if im.size != target else im.copy()
+    return Frame(image, source_size, (plan.disp_w, plan.disp_h), request)
+
+
 def render_crop(
     source: "PILImage.Image",
     plan: CropPlan,

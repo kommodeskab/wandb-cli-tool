@@ -22,6 +22,7 @@ from ..charts import (
     AUDIO, BAR, IMAGE, PLOT, RUNTIME, STEP, TABLE, WALL_TIME, ChartLayout, ChartSpec, Panel, axis_label, build_panels,
 )
 from ..images import ImageInfo, ImageSeries, ImageStep
+from ..imageview import FrameRequest
 from ..layout_store import project_key
 from ..plain import plain, plain_title
 from ..refresh import AUTO_REFRESH_SECONDS, label as interval_label
@@ -33,7 +34,7 @@ from .chart_widgets import (  # noqa: F401
 )
 from .audio_widgets import AudioChartView
 from .audiofetch import fetch_audio
-from .imagefetch import fetch_image
+from .imagefetch import Superseded, fetch_frame
 
 if TYPE_CHECKING:
     from ..app import WandbCliApp
@@ -551,19 +552,27 @@ class ChartsPane(ChartEditing, Vertical):
         view = event.view
         step, sub = view.current_step, view.sub
         if step is not None and view.is_attached:
-            self._fetch_image(view, step, sub, (step.step, sub))
+            self._fetch_image(view, step, sub, (step.step, sub), view.frame_request())
 
     @work(thread=True, group="images")
-    def _fetch_image(self, view: ImageChartView, step: ImageStep, sub: int, token: tuple[int, int]) -> None:
+    def _fetch_image(
+        self, view: ImageChartView, step: ImageStep, sub: int, token: tuple[int, int], request: FrameRequest | None
+    ) -> None:
         worker = get_current_worker()
+
+        def wanted() -> bool:
+            return not worker.is_cancelled and view.wants(token)
+
         try:
-            thumb, original = fetch_image(self.app, self.ref, step, sub)
+            thumb, original, frame = fetch_frame(self.app, self.ref, step, sub, request, wanted)
+        except Superseded:
+            return
         except Exception as exc:
             if not worker.is_cancelled:
                 self.app.call_from_thread(view.fail, str(exc), token)
             return
-        if not worker.is_cancelled:
-            self.app.call_from_thread(view.show_image, thumb, token, original)
+        if wanted():
+            self.app.call_from_thread(view.show_image, thumb, token, original, frame)
 
     def _load_audio(self, view: AudioChartView, quiet: bool = False) -> None:
         if view.spec.y not in {a.key for a in self.audios}:
@@ -592,13 +601,19 @@ class ChartsPane(ChartEditing, Vertical):
     @work(thread=True, group="audio")
     def _fetch_clip(self, view: AudioChartView, step: ImageStep, sub: int, token: tuple[int, int]) -> None:
         worker = get_current_worker()
+
+        def wanted() -> bool:
+            return not worker.is_cancelled and view.wants(token)
+
         try:
-            path, waveform, note = fetch_audio(self.app, self.ref, step, sub)
+            path, waveform, note = fetch_audio(self.app, self.ref, step, sub, wanted)
+        except Superseded:
+            return
         except Exception as exc:
             if not worker.is_cancelled:
                 self.app.call_from_thread(view.fail, str(exc), token)
             return
-        if not worker.is_cancelled:
+        if wanted():
             self.app.call_from_thread(view.show_clip, path, waveform, token, note)
 
     def _load_bars(self, view: BarView) -> None:

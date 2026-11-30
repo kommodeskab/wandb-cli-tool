@@ -13,23 +13,64 @@ textual-image's own sixel widget (0.12.0 in particular) can draw outside its are
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Iterable
 
 import textual_image.widget as tiw
 from rich.control import Control
 from rich.segment import ControlType, Segment
 from rich.style import Style
-from textual.geometry import Region
+from textual.geometry import Region, Size
 from textual.strip import Strip
+from textual_image._sixel import image_to_sixels
 from textual_image.widget.sixel import Image as SixelImage
-from textual_image.widget.sixel import _ImageSixelImpl, _NoopRenderable
+from textual_image.widget.sixel import _CachedSixels, _ImageSixelImpl, _NoopRenderable
 
 SIXEL_BAND = 6  # pixel rows per sixel band
+PRE_ENCODED = "_wbt_sixel"  # attribute of a PIL image carrying its `PreEncoded` sixel data
 _NULL = Style()
+
+
+def encode_sixel(image, sixel_options=None, background=None) -> str:
+    """The sixel data `_SafeSixelImpl` draws for `image` (already at its final pixel size). Thread-safe, so a
+    worker can encode an image before it reaches the screen."""
+    height = image.height - image.height % SIXEL_BAND  # never spill into the row below
+    if height and height != image.height:
+        image = image.crop((0, 0, image.width, height))
+    data = image_to_sixels(image, sixel_options, background)
+    # Do not advance the cursor another band below the last pixel row.
+    return data[:-3] + "\x1b\\" if data.endswith("-\x1b\\") else data
+
+
+@dataclass(frozen=True)
+class PreEncoded:
+    """Sixel data made in advance for an image shown at exactly `cells` (width, height) with `cell_px`
+    pixels per cell on `background`."""
+
+    cells: tuple[int, int]
+    cell_px: tuple[int, int]
+    background: tuple
+    data: str
+
+
+def attach_sixel(image, encoded: PreEncoded) -> None:
+    """Hand `encoded` to whichever sixel widget is given `image`, so it does not encode it again."""
+    setattr(image, PRE_ENCODED, encoded)
 
 
 class _SafeSixelImpl(_ImageSixelImpl, can_focus=False, inherit_css=False):
     DEFAULT_CSS = "_SafeSixelImpl { width: 100%; height: 100%; }"
+
+    def __init__(self, image=None, sixel_options=None) -> None:
+        super().__init__(image, sixel_options)
+        encoded = getattr(image, PRE_ENCODED, None)
+        if isinstance(encoded, PreEncoded) and sixel_options is None:
+            # Seed the widget's own one-entry cache: if the widget ends up at exactly that size, cell
+            # size and background, the data is used as is; anything else misses and is encoded as usual.
+            w, h = encoded.cells
+            self._cached_sixels = _CachedSixels(
+                image, Region(0, 0, w, h), Size(w, h), encoded.cell_px, None, encoded.background, encoded.data
+            )
 
     def render_lines(self, crop: Region) -> list[Strip]:
         lines = super().render_lines(crop)
@@ -43,12 +84,7 @@ class _SafeSixelImpl(_ImageSixelImpl, can_focus=False, inherit_css=False):
         return out
 
     def _image_to_sixels(self, image, sixel_options=None, background=None) -> str:
-        height = image.height - image.height % SIXEL_BAND  # never spill into the row below
-        if height and height != image.height:
-            image = image.crop((0, 0, image.width, height))
-        data = super()._image_to_sixels(image, sixel_options, background)
-        # Do not advance the cursor another band below the last pixel row.
-        return data[:-3] + "\x1b\\" if data.endswith("-\x1b\\") else data
+        return encode_sixel(image, sixel_options, background)
 
     def _get_sixel_segments(self, sixel_data: str) -> Iterable[Segment]:
         region = self.screen.find_widget(self).visible_region

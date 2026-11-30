@@ -457,6 +457,7 @@ class CompareImageView(CompareBase, Vertical):
         self._debounce = None
         self._shown: dict[int, Path] = {}
         self._full_paths: dict[int, Path] = {}
+        self._shown_ids: dict[int, tuple[str, str]] = {}  # run -> which file its cell shows (see `wanted_id`)
         self.viewport = ImageViewport()
 
     def _cell_viewport_size(self) -> tuple[int, int] | None:
@@ -502,6 +503,28 @@ class CompareImageView(CompareBase, Vertical):
 
     def token(self) -> tuple[int, int]:
         return (self.target if self.target is not None else -1, self.sub)
+
+    def wanted_id(self, run: int) -> tuple[str, str] | None:
+        """The file the run's cell should show now, or None if the run has no image here."""
+        step = self.step_for(run)
+        if step is None:
+            return None
+        sub = min(self.sub, len(step.paths) - 1)
+        return (step.identity(sub), step.paths[sub])
+
+    def needs(self, run: int) -> bool:
+        """Must the run's image be fetched? Not when its cell already shows that file: a run that logs less
+        often keeps its nearest image over several slider positions."""
+        want = self.wanted_id(run)
+        return want is not None and self._shown_ids.get(run) != want
+
+    def wants(self, token: tuple[int, int]) -> bool:
+        """Is the slider still where `token` was taken? Safe to ask from a worker thread."""
+        return self.is_attached and self.token() == token
+
+    def frame_request(self, run: int):
+        images = list(self.query(ZoomableImage))
+        return images[run].frame_request() if 0 <= run < len(images) else None
 
     def _leave_unavailable(self) -> None:
         if self.unavailable is not None:  # the key appeared (e.g. on refresh): back to full size
@@ -573,21 +596,40 @@ class CompareImageView(CompareBase, Vertical):
     def _sync(self, immediate: bool = False) -> None:
         self.query_one("#slider", StepSlider).set_position(self.cursor.index, len(self.steps))
         self.errors = {}
-        self._shown = {}
-        self._full_paths = {}
+        for run, image in enumerate(self.query(ZoomableImage)):
+            want = self.wanted_id(run)
+            if want is not None and self._shown_ids.get(run) == want:
+                continue  # already showing exactly this file
+            self._shown.pop(run, None)
+            self._full_paths.pop(run, None)
+            self._shown_ids.pop(run, None)
+            if want is None and image.path is not None:
+                image.set_image(None)  # nothing logged here: no stale picture of another step
         self._labels()
         self.refresh_bindings()
         self._update_img_info()
-        if self.steps:
+        if any(self.needs(run) for run in range(len(self.run_labels))):
             if self._debounce is not None:
                 self._debounce.stop()
                 self._debounce = None
             if immediate:
-                self.post_message(self.Wanted(self))
+                self._post_wanted()
             else:
-                self._debounce = self.set_timer(DEBOUNCE, lambda: self.post_message(self.Wanted(self)))
+                self._debounce = self.set_timer(DEBOUNCE, self._post_wanted)
 
-    def show_image(self, run: int, path: Path, token: tuple[int, int], original: Path | None = None) -> None:
+    def _post_wanted(self, wait_for_size: bool = True) -> None:
+        """Ask for the images; without a size yet (just added), after one refresh (see ImageChartView)."""
+        if not self.is_attached:
+            return
+        unsized = any(self.needs(r) and self.frame_request(r) is None for r in range(len(self.run_labels)))
+        if wait_for_size and unsized:
+            self.call_after_refresh(self._post_wanted, False)
+        else:
+            self.post_message(self.Wanted(self))
+
+    def show_image(
+        self, run: int, path: Path, token: tuple[int, int], original: Path | None = None, frame=None
+    ) -> None:
         if not self.is_attached or token != self.token():  # the slider has moved on or the view was removed
             return
         images = list(self.query(ZoomableImage))
@@ -595,14 +637,16 @@ class CompareImageView(CompareBase, Vertical):
             return
         full_path = original or path
         try:
-            images[run].set_image(path, full_path)
+            images[run].set_image(path, full_path, frame)
         except IMAGE_ERRORS as exc:
             self._shown.pop(run, None)
             self._full_paths.pop(run, None)
+            self._shown_ids.pop(run, None)
             self.fail(run, f"Could not read image: {exc}", token)
             return
         self._shown[run] = path
         self._full_paths[run] = full_path
+        self._shown_ids[run] = self.wanted_id(run)
         if self.has_focus_within:
             self.refresh_bindings()
 
@@ -704,6 +748,7 @@ class CompareAudioView(CompareBase, Vertical):
         self.errors: dict[int, str] = {}
         self._step_errors: dict[int, str] = {}
         self._debounce = None
+        self._shown_ids: dict[int, tuple[str, str]] = {}  # run -> which clip its waveform shows (see `wanted_id`)
 
     def compose(self):
         with Horizontal(id="cells"):
@@ -795,6 +840,23 @@ class CompareAudioView(CompareBase, Vertical):
     def token(self) -> tuple[int, int]:
         return (self.target if self.target is not None else -1, self.sub)
 
+    def wanted_id(self, run: int) -> tuple[str, str] | None:
+        """The clip the run's waveform should show now, or None if the run has no clip here."""
+        step = self.step_for(run)
+        if step is None:
+            return None
+        sub = min(self.sub, len(step.paths) - 1)
+        return (step.identity(sub), step.paths[sub])
+
+    def needs(self, run: int) -> bool:
+        """Must the run's clip be fetched? Not when its waveform already shows that clip."""
+        want = self.wanted_id(run)
+        return want is not None and self._shown_ids.get(run) != want
+
+    def wants(self, token: tuple[int, int]) -> bool:
+        """Is the slider still where `token` was taken? Safe to ask from a worker thread."""
+        return self.is_attached and self.token() == token
+
     def _leave_unavailable(self) -> None:
         if self.unavailable is not None:
             self.unavailable = None
@@ -865,15 +927,20 @@ class CompareAudioView(CompareBase, Vertical):
     def _sync(self, immediate: bool = False) -> None:
         self.query_one("#slider", StepSlider).set_position(self.cursor.index, len(self.steps))
         self.errors = {}
-        for run, view in enumerate(self.players()):  # a new step: whatever played stops, the old waveforms go
+        for run, view in enumerate(self.players()):
+            want = self.wanted_id(run)
+            if want is not None and self._shown_ids.get(run) == want:
+                continue  # the same clip as before: its waveform (and its playback) stay
+            # another clip: whatever played from this cell stops, the old waveform goes
+            self._shown_ids.pop(run, None)
             if view.path is not None and self.app.audio_player.is_playing(view.path):
                 self.app.audio_player.stop()
-            view.clear("" if self.step_for(run) else "not logged")
+            view.clear("" if want else "not logged")
         info = f"step {self.target} · {self.cursor.index + 1}/{len(self.steps)}" if self.steps else "No audio was logged."
         self.query_one("#audio-info", Static).update(plain(info))
         self._labels()
         self.refresh_bindings()
-        if self.steps:
+        if any(self.needs(run) for run in range(len(self.run_labels))):
             if self._debounce is not None:
                 self._debounce.stop()
                 self._debounce = None
@@ -889,6 +956,7 @@ class CompareAudioView(CompareBase, Vertical):
         if not (0 <= run < len(players)):
             return
         players[run].set_clip(path, waveform, note)
+        self._shown_ids[run] = self.wanted_id(run)
         if self.has_focus_within:
             self.refresh_bindings()
 

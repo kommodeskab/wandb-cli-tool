@@ -365,11 +365,15 @@ class AudioChartView(ChartBase, Vertical):
             if step.caption(self.sub):
                 parts.append(step.caption(self.sub))
             if self.series and self.series.sampled:
-                parts.append(f"sampled: {len(self.steps):,} of {self.series.total:,} steps")
+                parts.append(self.series.sampled_note)
             text = " · ".join(parts)
         self.query_one("#audio-info", Static).update(plain(text))
         self.border_subtitle = ""
         self.refresh_bindings()
+
+    def wants(self, key: tuple[int, int]) -> bool:
+        """Still showing (or about to show) `key`? Safe to ask from a worker thread."""
+        return self._wanted == key and self.is_attached
 
     # ---- results from the screen ---------------------------------------------------------
     def show_clip(self, path: Path, waveform: Waveform | None, key: tuple[int, int], note: str = "") -> None:

@@ -218,14 +218,22 @@ def test_the_image_kind_titles_and_saves_like_the_others():
 
 
 class FakeRun:
+    """Answers `history(keys=..., samples=...)` like W&B's sampledHistory: every row having the key, or an
+    even sample of `samples` of them. `scan_history` must never be used (it exports the whole history)."""
+
     def __init__(self, rows=()):
-        self.rows, self.asked, self.pages = list(rows), [], []
+        self.rows, self.asked = list(rows), []
         self.summary_metrics = {"a": single(1), "loss": 1.0}
 
-    def scan_history(self, keys=None, page_size=1000):
-        self.asked.append(keys)
-        self.pages.append(page_size)
-        return iter(self.rows)
+    def history(self, keys=None, x_axis="_step", samples=500, pandas=True):
+        self.asked.append({"keys": keys, "x_axis": x_axis, "samples": samples, "pandas": pandas})
+        rows = [r for r in self.rows if all(k in r for k in keys)]
+        if len(rows) > samples:
+            rows = [rows[round(i * (len(rows) - 1) / (samples - 1))] for i in range(samples)]
+        return rows
+
+    def scan_history(self, *args, **kwargs):
+        raise AssertionError("scan_history exports and pages through the whole history: never use it")
 
 
 @pytest.fixture
@@ -249,35 +257,32 @@ def test_the_client_reads_image_keys_from_the_summary_and_steps_from_the_history
     c, run = client
     assert [(i.key, i.multiple) for i in c.run_images(REF)] == [("a", False)]
     series = c.image_steps(REF, "img")
-    assert [s.step for s in series.steps] == [1, 2, 3] and run.asked == [["img"]]  # only this key is read
+    assert [s.step for s in series.steps] == [1, 2, 3] and not series.sampled
+    # one request, for this key only, as plain rows
+    assert run.asked == [{"keys": ["img"], "x_axis": "_step", "samples": images_mod.MAX_IMAGE_STEPS + 1, "pandas": False}]
 
 
-def test_scan_history_failure_falls_back_to_sampled_history(client):
+def test_audio_steps_are_read_in_one_request_too(client):
     c, run = client
-    history_calls = []
-
-    def boom(**kwargs):
-        raise RuntimeError("RustArrowWrapper initialization failed: could not find lib")
-
-    def history(**kwargs):
-        history_calls.append(kwargs)
-        return [row(s, single(s)) for s in (1, 3)]
-
-    run.scan_history = boom
-    run.history = history
-    series = c.image_steps(REF, "img")
-    assert [s.step for s in series.steps] == [1, 3]
-    assert len(history_calls) == 1 and history_calls[0]["keys"] == ["img"]
+    rec = {"_type": "audio-file", "path": "media/audio/a_1.wav"}
+    run.rows = [{"_step": 1, "snd": rec}, {"_step": 2, "img": single(2)}]
+    assert [s.step for s in c.audio_steps(REF, "snd").steps] == [1] and len(run.asked) == 1
 
 
-def test_reading_the_history_is_bounded(client, monkeypatch):
+def test_a_long_history_is_sampled_in_the_request_and_said_so(client, monkeypatch):
     c, run = client
-    run.rows = [row(s, single(s)) for s in range(100)]
-    monkeypatch.setattr(images_mod, "MAX_SCAN_ROWS", 10)
+    monkeypatch.setattr(images_mod, "MAX_IMAGE_STEPS", 10)
     import wandb_cli_tool.api.client as client_mod
 
-    monkeypatch.setattr(client_mod, "MAX_SCAN_ROWS", 10)
-    assert len(c.image_steps(REF, "img").steps) == 10
+    monkeypatch.setattr(client_mod, "MAX_IMAGE_STEPS", 10)
+    run.rows = [row(s, single(s)) for s in range(100)]
+    series = c.image_steps(REF, "img")
+    assert run.asked[-1]["samples"] == 11  # one more than shown: getting it back means there were more
+    assert len(series.steps) <= 11 and series.sampled and series.total is None
+    assert series.steps[0].step == 0 and series.steps[-1].step == 99
+    assert series.sampled_note == f"sampled: {len(series.steps):,} steps"
+    run.rows = run.rows[:10]  # exactly as many as can be shown: not sampled
+    assert not c.image_steps(REF, "img").sampled
 
 
 def test_cached_client_remembers_image_data_of_finished_runs_only(tmp_path):

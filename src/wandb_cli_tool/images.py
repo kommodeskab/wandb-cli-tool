@@ -16,7 +16,6 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 MAX_IMAGE_STEPS = 1000  # steps offered on the slider; more are sampled evenly (the last is always kept)
-MAX_SCAN_ROWS = 50_000  # history rows read while looking for a key's images
 THUMBNAIL_SIDE = 1600  # longest side of the copy that is actually drawn (big images are slow to decode)
 IMAGE_TYPES = ("image-file", "images/separated")
 IMAGE_ERRORS = (OSError, SyntaxError, ValueError)
@@ -56,11 +55,20 @@ class ImageStep:
 @dataclass(frozen=True)
 class ImageSeries:
     steps: tuple[ImageStep, ...]
-    total: int  # steps that had images before any sampling
+    total: int | None  # steps that had images before any sampling; None: more than shown, how many is unknown
 
     @property
     def sampled(self) -> bool:
-        return self.total > len(self.steps)
+        return self.total is None or self.total > len(self.steps)
+
+    @property
+    def sampled_note(self) -> str:
+        """What the step slider says about sampling ("" when every step is offered)."""
+        if not self.sampled:
+            return ""
+        if self.total is None:
+            return f"sampled: {len(self.steps):,} steps"
+        return f"sampled: {len(self.steps):,} of {self.total:,} steps"
 
 
 def _str_list(value: Any) -> list[str]:
@@ -190,12 +198,12 @@ def make_thumbnail(path: Path, max_side: int = THUMBNAIL_SIDE) -> Path:
             return path
         im.draft("RGB", (max_side * 2, max_side * 2))  # JPEGs decode at reduced size
         copy = im.copy()
-    copy.thumbnail((max_side, max_side))
+    copy.thumbnail((max_side, max_side), reducing_gap=3.0)
     fd, tmp_name = tempfile.mkstemp(dir=thumb.parent, prefix=f".{thumb.stem}.", suffix=".tmp.png")
     os.close(fd)
     tmp = Path(tmp_name)
     try:
-        copy.save(tmp, format="PNG")
+        copy.save(tmp, format="PNG", compress_level=1)  # a local cache file: fast beats small
         tmp.replace(thumb)
     except Exception:
         tmp.unlink(missing_ok=True)
