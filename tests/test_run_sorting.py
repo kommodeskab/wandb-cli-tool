@@ -386,3 +386,46 @@ async def test_pinned_runs_stay_first_under_submission_time_sort():
         await sort_by(pilot, "started", False)
         stripped = [n.removeprefix("★ ") for n in names(screen)]
         assert stripped == ["zeta", "alpha", "Run-2", "run-10", "run-1"]
+
+
+async def test_y_copies_the_id_of_the_run_under_the_cursor_and_w_toggles_full_names():
+    from wandb_cli_tool.screens.runs import MAX_RUN_NAME_CHARS
+
+    long_name = "x" * 30 + "-middle-" + "y" * 30
+    app, ctx = await runs_app()
+    async with ctx as pilot:
+        screen = await open_runs(pilot)
+        copied = []
+        app.copy_to_clipboard = copied.append
+        await pilot.press("down")
+        await pilot.press("y")
+        assert copied == [screen._cursor_key()] and copied[0]
+
+        item = next(iter(screen._items.values()))
+        item = Item(item.key, (long_name, *item.cells[1:]), item.meta, item.sort)
+        assert len(str(screen.render_cells(item)[0])) <= MAX_RUN_NAME_CHARS
+        assert screen.toggle_state("toggle_full_names") is False
+        await pilot.press("w")
+        assert screen.toggle_state("toggle_full_names") is True
+        assert str(screen.render_cells(item)[0]) == long_name
+        assert app.preferences.get("runs_full_names") is True  # remembered
+        await pilot.press("w")
+        assert len(str(screen.render_cells(item)[0])) <= MAX_RUN_NAME_CHARS
+
+    # the Run column follows the longest name shown: wider with full names, narrower again without
+    app, ctx = await runs_app()
+    async with ctx as pilot:
+        screen = await open_runs(pilot)
+        table = screen.query_one("#items", DataTable)
+        for key, item in list(screen._items.items()):
+            screen._items[key] = Item(key, (long_name, *item.cells[1:]), item.meta, item.sort)
+        screen.resort()
+        await settle(pilot, 3)
+        short = table.columns[next(k for k in table.columns if str(k.value) == "Run")].get_render_width(table)
+        await pilot.press("w")
+        await settle(pilot, 3)
+        wide = table.columns[next(k for k in table.columns if str(k.value) == "Run")].get_render_width(table)
+        await pilot.press("w")
+        await settle(pilot, 3)
+        back = table.columns[next(k for k in table.columns if str(k.value) == "Run")].get_render_width(table)
+        assert wide > short and back == short

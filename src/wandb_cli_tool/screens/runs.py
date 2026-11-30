@@ -58,6 +58,8 @@ class RunsScreen(BrowseScreen):
         Binding("p", "pin", "Pin"),
         Binding("a", "actions", "Actions"),
         Binding("o", "open_in_browser", "Open in browser"),
+        Binding("y", "copy_id", "Copy ID"),
+        Binding("w", "toggle_full_names", "Full names"),
     ]
     DEFAULT_CSS = "#filter { display: none; margin: 0 1; }"
     columns = ("Run", "Status", "Started", "Run time", "Group", "Tags", "Note", "ID")
@@ -73,6 +75,7 @@ class RunsScreen(BrowseScreen):
         self.selected: list[str] = []  # run ids marked for comparison, in the order they were marked
         self.filter_text = ""
         self.pinned: list[str] = []  # run ids shown first, in the order they were pinned
+        self.full_names = False  # show run names untruncated
         self._watching = False  # a refresh started by the timer (not by the user) is under way
 
     def compose_before_table(self) -> ComposeResult:
@@ -82,6 +85,7 @@ class RunsScreen(BrowseScreen):
         self.sort_state = SortState.from_json(self.app.preferences.get("runs_sort"))
         self.pins = Pins(self.app.preferences, project_key(self.entity, self.project))
         self.pinned = self.pins.get("runs")
+        self.full_names = bool(self.app.preferences.get("runs_full_names", False))
         self._mark_headers()
         self.set_interval(WATCH_SECONDS, self._watch_tick)
 
@@ -148,6 +152,24 @@ class RunsScreen(BrowseScreen):
         if action == "clear_selection":
             return bool(self.selected)
         return True
+
+    def toggle_state(self, action: str) -> bool | None:
+        return self.full_names if action == "toggle_full_names" else None
+
+    def action_toggle_full_names(self) -> None:
+        self.full_names = not self.full_names
+        self.app.preferences.set("runs_full_names", self.full_names)
+        for column in self.query_one("#items", DataTable).columns.values():
+            column.content_width = column.label.cell_len  # a column only ever grows: start from the header  # a column only ever grows: start from the header
+        self.resort()
+        self.refresh_bindings()
+
+    def action_copy_id(self) -> None:
+        """Copy the id of the run under the cursor (through the terminal, so it also works over SSH)."""
+        key = self._cursor_key()
+        if key in self._items:
+            self.app.copy_to_clipboard(key)
+            self.notify(f"Copied run ID {key}")
 
     def action_pin(self) -> None:
         """Pin the selected runs (or the run under the cursor) to the top of the list; again unpins."""
@@ -448,7 +470,7 @@ class RunsScreen(BrowseScreen):
 
     def render_cells(self, item: Item) -> tuple[RenderableType, ...]:
         name, state, started, runtime, group, tags, note, run_id = item.cells
-        shown_name: RenderableType = truncate_middle(name, MAX_RUN_NAME_CHARS)
+        shown_name: RenderableType = name if self.full_names else truncate_middle(name, MAX_RUN_NAME_CHARS)
         shown_note = truncate_note(note, MAX_NOTE_CHARS)
         if item.key in self.pinned or item.key in self.selected:
             shown_name = Text.assemble(
