@@ -4,6 +4,7 @@ import math
 
 import pytest
 
+from wandb_cli_tool.screens.chart_dialogs import XAxisPicker
 from wandb_cli_tool.charts import (
     BAR, IMAGE, PLOT, TABLE, ChartLayout, ChartOptions, ChartSpec, Customization, Panel, apply_customization, chart_key,
     parse_options,
@@ -324,7 +325,7 @@ async def test_chart_options_edits_plot_metrics_x_bar_order_table_and_images(mak
         dialog = app.screen
         assert isinstance(dialog, ChartOptionsDialog)
         dialog.query_one("#choices", SelectionList).select((False, "val/loss"))
-        dialog.query_one("#x", Select).value = "acc"
+        dialog.query_one(XAxisPicker).value = "acc"
         dialog.query_one("#smooth", Input).value = "0.5"
         await pilot.click("#ok")
         await settle(pilot, 8)

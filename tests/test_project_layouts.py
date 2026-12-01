@@ -4,6 +4,7 @@ that a particular run does not have."""
 
 import copy
 import json
+from wandb_cli_tool.screens.chart_dialogs import XAxisPicker
 from dataclasses import replace
 
 import pytest
@@ -202,7 +203,7 @@ async def test_an_x_axis_choice_applies_to_every_run_that_has_the_metric():
         await select_panel(pilot, full, "trainer")
         await pilot.press("right", "down", "o")  # trainer/loss
         await settle(pilot)
-        app.screen.query_one("#x", Select).value = "acc"
+        app.screen.query_one(XAxisPicker).value = "acc"
         await pilot.click("#ok")
         await settle(pilot, 5)
         assert saved()["me/alpha"]["x"] == {"trainer": {"0:trainer/loss": "acc"}}

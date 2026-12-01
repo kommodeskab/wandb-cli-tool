@@ -1,5 +1,6 @@
 import json
 
+from wandb_cli_tool.screens.chart_dialogs import XAxisPicker
 from textual.widgets import Input, OptionList, Select
 
 from conftest import FakeClient
@@ -79,7 +80,7 @@ async def test_an_x_axis_change_on_a_generated_chart_persists(make_app):
         await pilot.press("right", "down", "o")  # second chart: trainer/loss
         await settle(pilot)
         assert isinstance(app.screen, ChartOptionsDialog)
-        app.screen.query_one("#x", Select).value = "acc"
+        app.screen.query_one(XAxisPicker).value = "acc"
         await pilot.click("#ok")
         await settle(pilot, 5)
     app2 = make_app()
@@ -141,7 +142,7 @@ async def test_reset_also_undoes_x_axis_choices(make_app):
         screen = await open_charts(pilot)
         await pilot.press("down", "right", "o")
         await settle(pilot)
-        app.screen.query_one("#x", Select).value = "acc"
+        app.screen.query_one(XAxisPicker).value = "acc"
         await pilot.click("#ok")
         await settle(pilot, 5)
         assert saved_runs()

@@ -1,4 +1,5 @@
 import pytest
+from wandb_cli_tool.screens.chart_dialogs import XAxisPicker
 from textual.app import App
 from textual.widgets import DataTable, OptionList, Select, SelectionList
 
@@ -217,7 +218,7 @@ async def test_run_metrics_and_system_metrics_cannot_share_a_plot(make_app):
         await mine(pilot)
         dialog = await start_add(pilot, "plot")
         await pick(pilot, dialog, (False, "trainer/loss"), (True, "system.cpu"))
-        x_values = [v for _, v in dialog.query_one("#x", Select)._options]
+        x_values = [v for _, v in dialog.query_one(XAxisPicker).options]
         assert "_step" not in x_values  # a system series makes the x-axis time-based
         await pilot.click("#ok")
         await settle(pilot, 3)
@@ -456,7 +457,7 @@ async def test_changing_the_x_axis_of_a_multi_series_plot_changes_all_its_series
         await settle(pilot)
         dialog = app.screen
         assert isinstance(dialog, ChartOptionsDialog) and "trainer/loss, val/loss" in screen_text(app)
-        dialog.query_one("#x", Select).value = "acc"
+        dialog.query_one(XAxisPicker).value = "acc"
         await pilot.click("#ok")
         await settle(pilot, 5)
         (view,) = of(screen, ChartView)

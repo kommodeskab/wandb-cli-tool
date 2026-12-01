@@ -2,6 +2,7 @@
 literally and never crash the app: Textual parses plain strings as markup, so `[/x]` used to
 raise MarkupError and `run [v2]` lost its `[v2]`."""
 
+from wandb_cli_tool.screens.chart_dialogs import XAxisPicker
 from dataclasses import replace
 
 from rich.text import Text
@@ -161,7 +162,7 @@ async def test_dialog_lists_show_bracketed_metric_names(make_app):
         dialog = await start_add(pilot, "plot")
         text = screen_text(app)
         assert "weights[0]/grad [/x]" in text and "[bold]loss" in text
-        x_labels = [str(l) for l, _ in dialog.query_one("#x", Select)._options]
+        x_labels = [str(l) for l, _ in dialog.query_one(XAxisPicker).options]
         assert METRICS[0] in x_labels  # x-axis choices include other metrics
 
 

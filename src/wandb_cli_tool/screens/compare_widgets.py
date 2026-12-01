@@ -22,14 +22,14 @@ from ..charts import axis_label
 from ..compare import MAX_COMPARE_ROWS, CompareChart, latest, merge_tables, nearest_step, union_steps
 from ..images import IMAGE_ERRORS, ImageSeries, ImageStep, StepCursor
 from ..imageview import ImageViewport
-from ..palette import hex_to_rgb, series_color
+from ..palette import series_color
 from ..plain import plain, plain_title
 from ..series import Point, downsample_points, prepare_points
 from ..tables import TableData
 from .chart_widgets import (
     CHART_CLASS, DEBOUNCE, FULL_PLOT_MAX_POINTS, NOTE_HEIGHT, PLOT_HEIGHT, PLOT_MAX_POINTS,
     CachedPlotextPlot, StepSlider, _NAV_BINDINGS, apply_axis_options, is_dark, note_renderable,
-    plot_note, table_height,
+    plot_note, plot_series, table_height,
 )
 from .audio_widgets import AudioPlayerView, play_label, toggle_playback
 from .chart_viewer import ChartViewerScreen
@@ -252,17 +252,16 @@ class ComparePlotView(CompareBase, CachedPlotextPlot):
         colors = self._colors()
         limit = FULL_PLOT_MAX_POINTS if self.full_screen else PLOT_MAX_POINTS
         dropped, drawn, drawn_x = 0, [], []
+        prepared = []
         for i, points in sorted(series.items()):
             points, gone = prepare_points(points, chart.opts)  # smoothing / log axes, per run
             dropped += gone
             if points:
                 drawn += [p[1] for p in points]
                 drawn_x += [p[0] for p in points]
-                shown = downsample_points(points, limit)
-                plt.plot(
-                    [p[0] for p in shown], [p[1] for p in shown],
-                    marker="braille", color=hex_to_rgb(colors[i]),
-                )
+                prepared.append((i, downsample_points(points, limit)))
+        for i, shown in sorted(prepared, key=lambda item: len(item[1]) == 1):  # lone points on top
+            plot_series(plt, shown, colors[i])
         plt.xlabel(axis_label(chart.x))
         apply_axis_options(plt, chart.opts, drawn, drawn_x)
         self.border_subtitle = plain_title(f"x: {axis_label(chart.x)}{plot_note(chart.opts, dropped)}{note}")

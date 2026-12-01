@@ -1,3 +1,4 @@
+from wandb_cli_tool.screens.chart_dialogs import XAxisPicker
 from textual.widgets import SelectionList, Button, Input, OptionList, RichLog, Select, Static, TabbedContent
 
 from wandb_cli_tool import config
@@ -175,7 +176,7 @@ async def test_change_x_axis_of_existing_chart(make_app):
         await settle(pilot)
         dialog = app.screen
         assert isinstance(dialog, ChartOptionsDialog) and "trainer/loss" in screen_text_of(dialog)
-        dialog.query_one("#x", Select).value = "acc"
+        dialog.query_one(XAxisPicker).value = "acc"
         await pilot.click("#ok")
         await settle(pilot, 4)
         views = list(screen.query(ChartView))
@@ -192,7 +193,7 @@ async def test_system_chart_x_options_exclude_step(make_app):
         assert isinstance(dialog, PlotDialog)
         dialog.query_one("#choices", SelectionList).select((True, "system.cpu"))
         await settle(pilot, 3)
-        values = [v for _, v in dialog.query_one("#x", Select)._options]
+        values = [v for _, v in dialog.query_one(XAxisPicker).options]
         assert "_step" not in values and "_runtime" in values
         await pilot.press("escape")
         await settle(pilot)

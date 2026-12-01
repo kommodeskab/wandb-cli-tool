@@ -1,5 +1,6 @@
 """Drive the add-chart dialogs the way a user does."""
 
+from wandb_cli_tool.screens.chart_dialogs import XAxisPicker
 from textual.widgets import Input, OptionList, Select, SelectionList
 
 from wandb_cli_tool.screens.chart_dialogs import BarDialog, ChartKindDialog, ImageDialog, PlotDialog, TableDialog
@@ -36,7 +37,7 @@ async def add_plot(pilot, *values, x=None):
     assert isinstance(dialog, PlotDialog)
     await pick(pilot, dialog, *values)
     if x is not None:
-        dialog.query_one("#x", Select).value = x
+        dialog.query_one(XAxisPicker).value = x
     await pilot.click("#ok")
     await settle(pilot, 5)
 

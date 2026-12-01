@@ -75,6 +75,21 @@ def apply_axis_options(plt, opts, ys: list[float], xs: list[float] = ()) -> None
             plt.xlim(lo, hi)
 
 
+LONE_POINT_MARKER = "●"  # a series with one point: a braille dot is too small to find
+
+
+def plot_series(plt, points: list[Point], color: str, label: str | None = None) -> None:
+    """Draw one series as a line, or, when it is a single point, as a large dot."""
+    xs, ys = [p[0] for p in points], [p[1] for p in points]
+    options = {"color": hex_to_rgb(color)}
+    if label is not None:
+        options["label"] = label
+    if len(points) == 1:
+        plt.scatter(xs, ys, marker=LONE_POINT_MARKER, **options)
+    else:
+        plt.plot(xs, ys, marker="braille", **options)
+
+
 def plot_note(opts, dropped: int) -> str:
     """What was changed in how the data is drawn, for a chart's subtitle."""
     parts = [opts.describe()] if not opts.is_default else []
@@ -224,16 +239,17 @@ class ChartView(ChartBase, CachedPlotextPlot):
             dark = is_dark(self)
             labels = display_names(names, spec.system)
             limit = FULL_PLOT_MAX_POINTS if self.full_screen else PLOT_MAX_POINTS
-            # Draw in reverse order so the top-listed (index 0) series paints on top of the rest
-            for slot, (name, label) in reversed(list(enumerate(zip(names, labels)))):
+            # Draw in reverse order so the top-listed (index 0) series paints on top of the rest;
+            # lone points go last so no line covers them
+            order = list(reversed(list(enumerate(zip(names, labels)))))
+            order.sort(key=lambda item: len(series.get(item[1][0]) or ()) == 1)
+            for slot, (name, label) in order:
                 points = series.get(name)
                 if not points:
                     continue
                 shown = downsample_points(points, limit)
-                options = {"marker": "braille", "color": hex_to_rgb(series_color(slot, dark))}
-                if len(names) > 1:  # a legend whenever there are two or more series
-                    options["label"] = label
-                plt.plot([p[0] for p in shown], [p[1] for p in shown], **options)
+                # a legend whenever there are two or more series
+                plot_series(plt, shown, series_color(slot, dark), label if len(names) > 1 else None)
             plt.xlabel(axis_label(spec.x))
             apply_axis_options(plt, opts, [p[1] for n in drawn for p in series[n]], [p[0] for n in drawn for p in series[n]])
             no_data = [lab for n, lab in zip(names, labels) if n not in absent and not series.get(n)]

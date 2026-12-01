@@ -1,6 +1,7 @@
 """Adding, changing and deleting charts while comparing runs: the same keys and dialogs as in a single
 run, acting on the project's one layout (so the single-run screens see every change too)."""
 
+from wandb_cli_tool.screens.chart_dialogs import XAxisPicker
 from textual.widgets import Input, OptionList, Select
 
 from chart_helpers import add_bar, add_images, add_plot, add_table, new_panel
@@ -141,7 +142,7 @@ async def test_the_x_axis_of_a_split_plot_changes_for_all_its_plots():
         await settle(pilot)
         dialog = app.screen
         assert isinstance(dialog, ChartOptionsDialog)
-        dialog.query_one("#x", Select).value = "_runtime"
+        dialog.query_one(XAxisPicker).value = "_runtime"
         await pilot.click("#ok")
         await settle(pilot, 8)
         views = list(screen.query(ComparePlotView))

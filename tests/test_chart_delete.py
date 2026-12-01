@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from wandb_cli_tool.screens.chart_dialogs import XAxisPicker
 from chart_helpers import add_bar, add_plot, add_table, new_panel, settle
 from conftest import FakeClient
 from test_run_screens import open_charts, panel_labels
@@ -359,7 +360,7 @@ async def test_the_x_axis_key_after_a_deletion_changes_the_right_chart(make_app)
         await settle(pilot, 6)
         await pilot.press("o")
         await settle(pilot)
-        app.screen.query_one("#x", Select).value = "acc"
+        app.screen.query_one(XAxisPicker).value = "acc"
         await pilot.click("#ok")
         await settle(pilot, 5)
         (view,) = screen.query(ChartView)

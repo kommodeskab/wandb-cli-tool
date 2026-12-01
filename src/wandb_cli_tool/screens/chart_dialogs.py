@@ -16,15 +16,15 @@ from ..audio import AudioInfo
 from ..charts import AUDIO, BAR, IMAGE, MAX_BAR_VALUES, PLOT, TABLE, ChartOptions, ChartSpec, parse_options, x_options
 from ..images import ImageInfo
 from ..palette import MAX_SERIES
-from ..plain import plain
+from ..plain import plain, plain_title
 from ..tables import TableInfo
 from .dialogs import CancellableDialog
 
 Value = tuple[bool, str]  # (is a system metric, name)
 
-def _x_choices(metrics: list[str], system: bool) -> list[tuple[object, str]]:
-    """x-axis choices for a Select; labels may contain metric names, so they are literal text."""
-    return [(plain(label), value) for label, value in x_options(metrics, system)]
+def _x_choices(metrics: list[str], system: bool) -> list[tuple[str, str]]:
+    """(label, value) x-axis choices; `XAxisPicker` shows the labels as literal text."""
+    return x_options(metrics, system)
 
 
 def metric_options(metrics: list[str], system_metrics: list[str]) -> list[tuple[str, Value]]:
@@ -45,11 +45,11 @@ def _metric_options_with(
     return options
 
 
-def _x_choices_with(metrics: Sequence[str], system: bool, current: str) -> list[tuple[object, str]]:
+def _x_choices_with(metrics: Sequence[str], system: bool, current: str) -> list[tuple[str, str]]:
     """x-axis choices plus `current` when a shared chart uses a metric not logged in this run."""
     choices = _x_choices(list(metrics), system)
     if current not in {value for _, value in choices}:
-        choices.append((plain(current), current))
+        choices.append((current, current))
     return choices
 
 
@@ -139,19 +139,25 @@ class MetricPicker(Vertical):
         self.limit = limit
         self.chosen: list[Value] = list(initial)  # pick order
 
+    FILTER_ID = "filter"
+    CHOICES_ID = "choices"
+    PLACEHOLDER = "Filter metrics… (Tab: go to the list, Space: tick)"
+
     def compose(self) -> ComposeResult:
-        yield Input(placeholder="Filter metrics… (Tab: go to the list, Space: tick)", id="filter")
-        yield SelectionList[Value](id="choices")
+        yield Input(placeholder=self.PLACEHOLDER, id=self.FILTER_ID)
+        yield SelectionList(id=self.CHOICES_ID)
 
     def on_mount(self) -> None:
         self._fill()
 
     def _fill(self) -> None:
-        needle = self.query_one("#filter", Input).value.strip().lower()
+        needle = self.query_one(f"#{self.FILTER_ID}", Input).value.strip().lower()
         shown = [(label, value) for label, value in self.options if needle in label.lower()]
-        choices = self.query_one("#choices", SelectionList)
+        choices = self.query_one(f"#{self.CHOICES_ID}", SelectionList)
         choices.clear_options()
         choices.add_options([Selection(plain(label), value, value in self.chosen) for label, value in shown])
+        if shown:  # so Tab, then Space ticks the first match
+            choices.highlighted = 0
 
     def on_input_changed(self, event: Input.Changed) -> None:
         event.stop()
@@ -161,9 +167,13 @@ class MetricPicker(Vertical):
         """Keep `chosen` in step with the list: new ticks are appended (so it records the order
         they were picked in), unticked ones removed. Values hidden by the filter are left alone."""
         event.stop()
-        choices = self.query_one("#choices", SelectionList)
+        choices = self.query_one(f"#{self.CHOICES_ID}", SelectionList)
         visible = {choices.get_option_at_index(i).value for i in range(choices.option_count)}
-        selected = list(choices.selected)
+        if self._sync_ticks(choices, visible, list(choices.selected)):
+            self.post_message(self.Changed())
+
+    def _sync_ticks(self, choices: SelectionList, visible: set, selected: list) -> bool:
+        """Bring `chosen` in line with the ticks; True if it changed."""
         changed = False
         for value in [v for v in self.chosen if v in visible and v not in selected]:
             self.chosen.remove(value)
@@ -177,8 +187,7 @@ class MetricPicker(Vertical):
             else:
                 self.chosen.append(value)
                 changed = True
-        if changed:
-            self.post_message(self.Changed())
+        return changed
 
     def move(self, index: int, delta: int) -> int:
         """Move the chosen item at `index` up/down in the order; returns its new index."""
@@ -186,6 +195,59 @@ class MetricPicker(Vertical):
         self.chosen.insert(new, self.chosen.pop(index))
         self.post_message(self.Changed())
         return new
+
+
+class XAxisPicker(MetricPicker):
+    """The x-axis: the same filterable tick list as the metrics, but only one can be ticked;
+    ticking another one unticks the previous one."""
+
+    DEFAULT_CSS = """
+    XAxisPicker { height: auto; }
+    XAxisPicker #x-choices { height: 8; }
+    """
+    FILTER_ID = "x-filter"
+    CHOICES_ID = "x-choices"
+    PLACEHOLDER = "Filter x-axis… (Tab: go to the list, Space: tick)"
+
+    class Changed(Message):
+        """The ticked x-axis changed."""
+
+    def __init__(self, choices: Sequence[tuple[str, str]], value: str | None = None, **kwargs) -> None:
+        values = [v for _, v in choices]
+        initial = value if value in values else (values[0] if values else None)
+        super().__init__(list(choices), initial=() if initial is None else (initial,), **kwargs)
+
+    @property
+    def value(self) -> str | None:
+        """The ticked x-axis, or None when nothing is ticked."""
+        return self.chosen[0] if self.chosen else None
+
+    @value.setter
+    def value(self, value: str) -> None:
+        self.chosen = [value]
+        if self.is_mounted:
+            self._fill()
+
+    def set_choices(self, choices: Sequence[tuple[str, str]]) -> None:
+        """Replace the choices, keeping the ticked one if it is still offered (else the first)."""
+        self.options = list(choices)
+        values = [v for _, v in self.options]
+        if self.value not in values:
+            self.chosen = values[:1]
+        self._fill()
+
+    def _sync_ticks(self, choices: SelectionList, visible: set, selected: list) -> bool:
+        new = [v for v in selected if v not in self.chosen]
+        if new:
+            self.chosen = [new[-1]]
+            for value in selected:
+                if value != new[-1]:
+                    choices.deselect(value)
+            return True
+        if self.chosen and self.chosen[0] in visible and self.chosen[0] not in selected:
+            self.chosen = []
+            return True
+        return False
 
 
 class PlotDialog(CancellableDialog):
@@ -196,7 +258,9 @@ class PlotDialog(CancellableDialog):
         ("ctrl+down", "move(1)", "Move down"),
     ]
     DEFAULT_CSS = """
-    PlotDialog > VerticalScroll { width: 80; height: auto; max-height: 100%; border: round $accent; padding: 1 2; background: $surface; }
+    PlotDialog > Vertical { width: 80; height: 100%; border: round $accent; padding: 1 2; background: $surface; }
+    PlotDialog #fields { height: 1fr; }
+    PlotDialog #buttons { height: auto; }
     PlotDialog #order { height: 10; }
     #plot-error { color: $error; }
     """
@@ -211,15 +275,16 @@ class PlotDialog(CancellableDialog):
         self._cursor: int | None = None
 
     def compose(self) -> ComposeResult:
-        with VerticalScroll():
-            yield Label(f"Add a plot (at most {MAX_SERIES} values)", markup=False)
-            yield MetricPicker(self.options, limit=MAX_SERIES, id="picker")
-            yield Label("Plot order (top draws on top; Ctrl+↑ / Ctrl+↓ moves):")
-            yield OptionList(id="order")
-            yield Label("X-axis:")
-            yield Select(_x_choices(self.metrics, False), allow_blank=False, id="x")
+        with Vertical():  # the fields scroll, the buttons stay in view
+            with VerticalScroll(id="fields"):
+                yield Label(f"Add a plot (at most {MAX_SERIES} values)", markup=False)
+                yield MetricPicker(self.options, limit=MAX_SERIES, id="picker")
+                yield Label("Plot order (top draws on top; Ctrl+↑ / Ctrl+↓ moves):")
+                yield OptionList(id="order")
+                yield Label("X-axis:")
+                yield XAxisPicker(_x_choices(self.metrics, False), id="x-picker")
             yield Static("", id="plot-error")
-            with Horizontal():
+            with Horizontal(id="buttons"):
                 yield Button("Add plot", variant="primary", id="ok")
                 yield Button("Cancel", id="cancel")
 
@@ -243,12 +308,7 @@ class PlotDialog(CancellableDialog):
         system = any(is_system for is_system, _ in chosen)
         if system != self._system_x:  # system metrics only have time-based x-axes
             self._system_x = system
-            x = self.query_one("#x", Select)
-            previous = x.value
-            options = x_options(self.metrics, system)
-            x.set_options([(plain(label), value) for label, value in options])
-            if previous in [v for _, v in options]:
-                x.value = previous
+            self.query_one("#x-picker", XAxisPicker).set_choices(_x_choices(self.metrics, system))
 
     def action_move(self, delta: int) -> None:
         self._cursor = _move_order_item(self.query_one("#picker", MetricPicker), self.query_one("#order", OptionList), delta)
@@ -260,8 +320,11 @@ class PlotDialog(CancellableDialog):
         elif len({is_system for is_system, _ in chosen}) > 1:
             self._error("Pick either run metrics or system metrics in one plot, not both.")
         else:
+            x = self.query_one("#x-picker", XAxisPicker).value
+            if x is None:
+                self._error("Tick an x-axis.")
+                return
             names = [name for _, name in chosen]
-            x = str(self.query_one("#x", Select).value)
             self.dismiss(ChartSpec(names[0], x, chosen[0][0], PLOT, tuple(names[1:])))
 
 
@@ -452,9 +515,10 @@ class ChartOptionsDialog(CancellableDialog):
             IMAGE: f"Image options: {self.spec.y}",
             AUDIO: f"Audio options: {self.spec.y}",
         }[self.kind]
-        with Vertical():
+        box = Vertical()
+        box.border_title = plain_title(heading)  # in the border, so scrolling never hides it
+        with box:
           with VerticalScroll(id="fields"):
-            yield Label(heading, markup=False)
             if self.kind == TABLE:
                 yield Label("Table:")
                 yield Select(_key_choices(self.tables, self.spec.y), value=self.spec.y, allow_blank=False, id="table")
@@ -469,9 +533,8 @@ class ChartOptionsDialog(CancellableDialog):
                 yield Label("Plot order (top draws on top; Ctrl+↑ / Ctrl+↓ moves):")
                 yield OptionList(id="order")
                 yield Label("X-axis:")
-                yield Select(
-                    _x_choices_with(self.metrics, self.spec.system, self.spec.x),
-                    value=self.spec.x, allow_blank=False, id="x",
+                yield XAxisPicker(
+                    _x_choices_with(self.metrics, self.spec.system, self.spec.x), self.spec.x, id="x-picker",
                 )
                 with Horizontal(id="x-row"):
                     with Vertical(classes="opt-col"):
@@ -538,12 +601,7 @@ class ChartOptionsDialog(CancellableDialog):
         system = any(is_system for is_system, _ in chosen)
         if system != self._system_x:
             self._system_x = system
-            x = self.query_one("#x", Select)
-            previous = x.value
-            options = x_options(self.metrics, system)
-            x.set_options([(plain(label), value) for label, value in options])
-            if previous in [v for _, v in options]:
-                x.value = previous
+            self.query_one("#x-picker", XAxisPicker).set_choices(_x_choices(self.metrics, system))
 
     def on_metric_picker_limit_reached(self, event: MetricPicker.LimitReached) -> None:
         limit = MAX_BAR_VALUES if self.is_bar else MAX_SERIES
@@ -596,8 +654,11 @@ class ChartOptionsDialog(CancellableDialog):
             if isinstance(result, str):
                 self._error(result)
                 return
+            x = self.query_one("#x-picker", XAxisPicker).value
+            if x is None:
+                self._error("Tick an x-axis.")
+                return
             names = [name for _, name in chosen]
-            x = str(self.query_one("#x", Select).value)
             self.dismiss(ChartSpec(names[0], x, chosen[0][0], PLOT, tuple(names[1:]), result))
             return
         if len(chosen) < 2:
