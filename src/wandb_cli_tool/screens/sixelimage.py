@@ -58,6 +58,26 @@ def attach_sixel(image, encoded: PreEncoded) -> None:
     setattr(image, PRE_ENCODED, encoded)
 
 
+def seeded_cache(image, encoded: PreEncoded) -> _CachedSixels | None:
+    """A cache entry of textual-image's sixel widget holding `encoded`. Built by field name because
+    the entry differs between versions (0.14 added `background_matters`); with fields this does not
+    know, nothing is seeded and the widget simply encodes the image itself."""
+    w, h = encoded.cells
+    values = {
+        "image": image,
+        "content_crop": Region(0, 0, w, h),
+        "content_size": Size(w, h),
+        "terminal_sizes": encoded.cell_px,
+        "sixel_options": None,
+        "background": encoded.background,
+        "sixel_data": encoded.data,
+        "background_matters": True,  # the data was encoded on this background: only valid on it
+    }
+    if not set(_CachedSixels._fields) <= values.keys():
+        return None
+    return _CachedSixels(**{name: values[name] for name in _CachedSixels._fields})
+
+
 class _SafeSixelImpl(_ImageSixelImpl, can_focus=False, inherit_css=False):
     DEFAULT_CSS = "_SafeSixelImpl { width: 100%; height: 100%; }"
 
@@ -67,10 +87,7 @@ class _SafeSixelImpl(_ImageSixelImpl, can_focus=False, inherit_css=False):
         if isinstance(encoded, PreEncoded) and sixel_options is None:
             # Seed the widget's own one-entry cache: if the widget ends up at exactly that size, cell
             # size and background, the data is used as is; anything else misses and is encoded as usual.
-            w, h = encoded.cells
-            self._cached_sixels = _CachedSixels(
-                image, Region(0, 0, w, h), Size(w, h), encoded.cell_px, None, encoded.background, encoded.data
-            )
+            self._cached_sixels = seeded_cache(image, encoded)
 
     def render_lines(self, crop: Region) -> list[Strip]:
         lines = super().render_lines(crop)

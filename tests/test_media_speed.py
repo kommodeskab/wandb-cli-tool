@@ -202,3 +202,24 @@ async def test_in_a_mounted_sixel_widget_the_ui_thread_encodes_nothing(tmp_path,
         assert impl.content_size == Size(*frame.disp)
         assert encoded == [] and impl._cached_sixels.sixel_data == getattr(frame.image, PRE_ENCODED).data
         assert zoom.source_size == (400, 200) and zoom._source is None  # nor was the file decoded here
+
+
+@pytest.mark.parametrize("extra", [(), ("background_matters",), ("background_matters", "unknown_future_field")])
+def test_seeding_the_sixel_cache_works_with_every_textual_image_version(monkeypatch, extra):
+    """textual-image 0.14 added `background_matters` to the cache entry (passing 7 fields crashed the
+    app on entering an Images panel); a field this code does not know means no seeding, never a crash."""
+    from typing import NamedTuple
+
+    from wandb_cli_tool.screens import sixelimage
+
+    fields = ["image", "content_crop", "content_size", "terminal_sizes", "sixel_options", "background", "sixel_data"]
+    entry = NamedTuple("_CachedSixels", [(f, object) for f in [*fields, *extra]])
+    monkeypatch.setattr(sixelimage, "_CachedSixels", entry)
+    image = Image.new("RGB", (40, 40))
+    encoded = sixelimage.PreEncoded((4, 2), (10, 20), BG, "data")
+    seeded = sixelimage.seeded_cache(image, encoded)
+    if "unknown_future_field" in extra:
+        assert seeded is None
+    else:
+        assert seeded.sixel_data == "data" and seeded.content_size == Size(4, 2) and seeded.background == BG
+        assert getattr(seeded, "background_matters", True) is True
