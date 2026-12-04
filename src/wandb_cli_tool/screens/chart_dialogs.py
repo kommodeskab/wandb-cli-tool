@@ -354,6 +354,7 @@ class BarDialog(CancellableDialog):
             yield MetricPicker(self.options, limit=MAX_BAR_VALUES, id="picker")
             yield Label("Bar order (Ctrl+↑ / Ctrl+↓ moves the highlighted one):")
             yield OptionList(id="order")
+            yield Checkbox("Render as plot", id="as-plot")
             yield Static("", id="bar-error")
             with Horizontal():
                 yield Button("Add bar chart", variant="primary", id="ok")
@@ -386,7 +387,9 @@ class BarDialog(CancellableDialog):
             self._error("Pick at least two values. A single value is better shown as a number.")
         else:
             names = [name for _, name in chosen]
-            self.dismiss(ChartSpec(names[0], kind=BAR, more=tuple(names[1:])))
+            self.dismiss(
+                ChartSpec(names[0], kind=BAR, more=tuple(names[1:]), as_plot=self.query_one("#as-plot", Checkbox).value)
+            )
 
 
 class KeyPickerDialog(CancellableDialog):
@@ -561,6 +564,7 @@ class ChartOptionsDialog(CancellableDialog):
                 yield MetricPicker(self._picker_options, limit=MAX_BAR_VALUES, initial=self._initial, id="picker")
                 yield Label("Bar order (Ctrl+↑ / Ctrl+↓ moves the highlighted one):")
                 yield OptionList(id="order")
+                yield Checkbox("Render as plot", self.spec.as_plot, id="as-plot")
                 with Horizontal(id="opts-row"):
                     with Vertical(classes="opt-col"):
                         yield Label("Axis min (empty = auto)")
@@ -671,4 +675,6 @@ class ChartOptionsDialog(CancellableDialog):
             self._error(result)
             return
         names = [name for _, name in chosen]
-        self.dismiss(ChartSpec(names[0], kind=BAR, more=tuple(names[1:]), opts=result))
+        self.dismiss(
+            ChartSpec(names[0], kind=BAR, more=tuple(names[1:]), opts=result, as_plot=self.query_one("#as-plot", Checkbox).value)
+        )

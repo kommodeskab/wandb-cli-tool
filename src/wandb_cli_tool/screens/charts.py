@@ -616,7 +616,7 @@ class ChartsPane(ChartEditing, Vertical):
         if wanted():
             self.app.call_from_thread(view.show_clip, path, waveform, token, note)
 
-    def _load_bars(self, view: BarView) -> None:
+    def _load_bars(self, view: "BarView | BarPlotView") -> None:
         items = [(name, self.values.get(name, self.system_last.get(name))) for name in view.spec.series]
         if all(value is None for _, value in items):
             view.show_unavailable("None of these metrics were logged in this run.")

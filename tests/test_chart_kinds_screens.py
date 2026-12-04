@@ -15,7 +15,7 @@ from wandb_cli_tool.palette import SERIES_DARK, SERIES_LIGHT, hex_to_rgb
 from wandb_cli_tool.screens.chart_dialogs import (
     BarDialog, ChartKindDialog, ChartOptionsDialog, MetricPicker, PlotDialog, TableDialog,
 )
-from wandb_cli_tool.screens.chart_widgets import BarView, ChartView, TableView
+from wandb_cli_tool.screens.chart_widgets import BarPlotView, BarView, ChartView, TableView
 from wandb_cli_tool.tables import TableData
 
 SIZE = (130, 50)
@@ -330,6 +330,34 @@ async def test_bar_values_can_be_rearranged_with_ctrl_up_and_down(make_app):
         await settle(pilot, 5)
         (view,) = of(screen, BarView)
         assert view.spec.series == ("acc", "trainer/loss", "val/loss")  # as arranged, after the last move
+
+
+async def test_a_bar_chart_can_be_rendered_as_a_plot(make_app):
+    from textual.widgets import Checkbox
+
+    app, ctx = await start(make_app)
+    async with ctx as pilot:
+        screen = await mine(pilot)
+        dialog = await start_add(pilot, "bar")
+        assert isinstance(dialog, BarDialog)
+        await pick(pilot, dialog, (False, "val/loss"), (False, "acc"), (False, "trainer/loss"))
+        dialog.query_one("#as-plot", Checkbox).value = True
+        await pilot.click("#ok")
+        await settle(pilot, 5)
+        assert not of(screen, BarView)
+        (view,) = of(screen, BarPlotView)
+        assert view.spec.kind == BAR and view.spec.as_plot
+        assert view.items == [("val/loss", 0.4), ("acc", 0.9), ("trainer/loss", 0.25)]  # the latest values, in order
+        assert "█" not in screen_text(app)
+
+
+def test_as_plot_is_saved_and_old_bar_charts_load_as_bars():
+    from wandb_cli_tool.charts import _spec_from_json, _spec_to_json
+
+    spec = ChartSpec("a", kind=BAR, more=("b",), as_plot=True)
+    assert _spec_from_json(_spec_to_json(spec)) == spec
+    assert "as_plot" not in _spec_to_json(ChartSpec("a", kind=BAR, more=("b",)))
+    assert not _spec_from_json(_spec_to_json(ChartSpec("a", kind=BAR, more=("b",)))).as_plot
 
 
 async def test_a_bar_chart_needs_two_values(make_app):

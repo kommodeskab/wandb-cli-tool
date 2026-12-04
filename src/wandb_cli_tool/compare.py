@@ -188,6 +188,7 @@ class CompareChart:
     opts: ChartOptions = ChartOptions()  # y-range, smoothing, log axes: the same as in the run screens
     source: ChartSpec | None = None  # the layout chart this was made from (editing acts on that one)
     index: int = 0  # its position in the layout's panel; a split-up plot's charts all share it
+    as_plot: bool = False  # bar: a line per run over the metric names instead of grouped bars
 
     @property
     def metric(self) -> str:
@@ -206,7 +207,7 @@ def compare_charts(panel: Panel) -> list[CompareChart]:
                 for m, label in zip(spec.series, labels)
             ]
         elif spec.kind == BAR:
-            out.append(CompareChart(BAR, spec.series, title=spec.title, opts=spec.opts, source=spec, index=index))
+            out.append(CompareChart(BAR, spec.series, title=spec.title, opts=spec.opts, source=spec, index=index, as_plot=spec.as_plot))
         elif spec.kind in (TABLE, IMAGE, AUDIO):
             out.append(CompareChart(spec.kind, (spec.y,), title=spec.title, source=spec, index=index))
     return out

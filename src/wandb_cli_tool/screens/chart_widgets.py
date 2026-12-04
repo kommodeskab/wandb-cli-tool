@@ -365,6 +365,92 @@ class BarView(ChartBase, Widget):
         return out
 
 
+def draw_value_lines(plt, names: list[str], lines: list[tuple[str | None, str, list[float | None]]], opts) -> bool:
+    """Bar-chart values as lines over the metric names (the x-axis). `lines` are (legend label, color,
+    one value per name; None = no value there). Returns False when there was nothing to draw."""
+    ys: list[float] = []
+    for label, color, values in lines:
+        points = [(float(i), v) for i, v in enumerate(values, 1) if v is not None]
+        if points:
+            ys += [v for _, v in points]
+            plot_series(plt, points, color, label)
+    if not ys:
+        return False
+    plt.xticks(list(range(1, len(names) + 1)), names)
+    apply_axis_options(plt, opts, ys)
+    return True
+
+
+class BarPlotView(ChartBase, CachedPlotextPlot):
+    """A bar chart drawn as a plot: the metric names along the x-axis, a line through their latest values."""
+
+    can_focus = True
+    BINDINGS = [Binding("enter", "open_chart", "Open plot"), *_NAV_BINDINGS]
+    DEFAULT_CSS = """
+    BarPlotView { height: 20; border: round $primary; margin-bottom: 1; }
+    BarPlotView:focus { border: round $accent; }
+    """
+
+    def __init__(self, spec: ChartSpec, index: int, *, full_screen: bool = False) -> None:
+        super().__init__()
+        self._init_chart(spec, index)
+        self.full_screen = full_screen
+        self.items: list[tuple[str, float | None]] | None = None
+        self.error = ""
+        self.note: str | None = None
+        if full_screen:
+            self.can_focus = False
+            self.add_class("viewer-full")
+
+    def render(self) -> RenderableType:
+        if self.note is not None:
+            return note_renderable(self.note)
+        if self.error:
+            return Text(f"Error: {self.error}", style="red")
+        if self.items is None:
+            return Text("loading…", style="dim")
+        return self._render_plot()
+
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action == "open_chart":
+            return not self.full_screen and self.items is not None and self.note is None and not self.error
+        return True
+
+    def action_open_chart(self) -> None:
+        if self.full_screen or self.items is None or self.note is not None or self.error:
+            return
+        full = BarPlotView(self.spec, 0, full_screen=True)
+        items = list(self.items)
+        self.app.push_screen(ChartViewerScreen(full, title=self.spec.title, populate=lambda: full.show(items)))
+
+    def _changed(self) -> None:
+        self._invalidate_plot()
+        self.refresh()
+        if self.is_attached and self.has_focus_within:
+            self.refresh_bindings()
+
+    def show(self, values: list[tuple[str, float | None]]) -> None:
+        self.items, self.error, self.note = values, "", None
+        if not self.full_screen:
+            self.styles.height = PLOT_HEIGHT
+        plt = self.plt
+        plt.clear_figure()
+        names = display_names([n for n, _ in values], False)
+        draw_value_lines(plt, names, [(None, series_color(0, is_dark(self)), [v for _, v in values])], self.spec.opts)
+        self.border_subtitle = plain_title(f"axis {self.spec.opts.range_text()}") if self.spec.opts.range_text() else ""
+        self._changed()
+
+    def show_unavailable(self, message: str) -> None:
+        self.note, self.error, self.items = message, "", None
+        if not self.full_screen:
+            self.styles.height = NOTE_HEIGHT
+        self._changed()
+
+    def fail(self, message: str) -> None:
+        self.error = message
+        self._changed()
+
+
 class TableView(ChartBase, DataTable):
     """A wandb.Table. Arrow keys move around it; Tab goes to the next chart."""
 
@@ -755,4 +841,6 @@ def make_chart_widget(spec: ChartSpec, index: int) -> Widget:
     from ..charts import AUDIO, BAR, IMAGE, TABLE
     from .audio_widgets import AudioChartView
 
+    if spec.kind == BAR and spec.as_plot:
+        return BarPlotView(spec, index)
     return {BAR: BarView, TABLE: TableView, IMAGE: ImageChartView, AUDIO: AudioChartView}.get(spec.kind, ChartView)(spec, index)

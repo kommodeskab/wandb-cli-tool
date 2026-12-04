@@ -44,7 +44,7 @@ from .chart_widgets import CHART_CLASS, is_dark
 from .charts import SERIES_BATCH, SERIES_WORKERS, _or_default
 from .chart_editing import EDIT_ACTIONS, ChartEditing
 from .compare_widgets import (
-    CompareAudioView, CompareBarView, CompareBase, CompareImageView, ComparePlotView, CompareTableView,
+    CompareAudioView, CompareBarPlotView, CompareBarView, CompareBase, CompareImageView, ComparePlotView, CompareTableView,
 )
 from .audiofetch import fetch_audio
 from .imagefetch import Superseded, fetch_frame
@@ -746,6 +746,8 @@ class CompareScreen(ChartEditing, Screen):
 
     def _make_view(self, chart: CompareChart, index: int) -> CompareBase:
         kinds = {BAR: CompareBarView, TABLE: CompareTableView, IMAGE: CompareImageView, AUDIO: CompareAudioView}
+        if chart.kind == BAR and chart.as_plot:
+            return CompareBarPlotView(chart, index, self.labels)
         return kinds.get(chart.kind, ComparePlotView)(chart, index, self.labels)
 
     def _load_chart(self, view: CompareBase) -> None:

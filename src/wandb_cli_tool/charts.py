@@ -147,7 +147,8 @@ class ChartSpec:
     plot:  y + more are the series (at most MAX_SERIES, all run metrics or all system metrics),
            plotted against `x`.
     bar:   y + more are the metrics shown as bars, in the order given (latest value of each);
-           `opts.ymin`/`ymax` fix the ends of the value axis.
+           `opts.ymin`/`ymax` fix the ends of the value axis; `as_plot` draws a line through the
+           values (metric names along the x-axis) instead.
     table: y is the key of a wandb.Table the run logged.
     image: y is a key under which the run logged wandb.Images (browsed with a step slider).
     audio: y is a key under which the run logged wandb.Audio (step slider, waveform, player).
@@ -159,6 +160,7 @@ class ChartSpec:
     kind: str = PLOT
     more: tuple[str, ...] = ()
     opts: ChartOptions = ChartOptions()  # plots only
+    as_plot: bool = False  # bars only: draw the latest values as a line over the metric names instead of bars
 
     @property
     def series(self) -> tuple[str, ...]:
@@ -251,6 +253,7 @@ def _spec_to_json(c: ChartSpec) -> dict[str, Any]:
     return {
         "y": c.y, "x": c.x, "system": c.system, "kind": c.kind, "more": list(c.more),
         **({} if c.opts.is_default else {"opts": c.opts.to_json()}),
+        **({"as_plot": True} if c.as_plot else {}),
     }
 
 
@@ -266,7 +269,8 @@ def _spec_from_json(c: Any) -> ChartSpec | None:
     limit = {PLOT: MAX_SERIES, BAR: MAX_BAR_VALUES, TABLE: 1, IMAGE: 1, AUDIO: 1}[kind]
     if 1 + len(more) > limit:
         return None
-    return ChartSpec(c["y"], c["x"], c["system"], kind, tuple(more), ChartOptions.from_json(c.get("opts")))
+    as_plot = c.get("as_plot", False) is True and kind == BAR
+    return ChartSpec(c["y"], c["x"], c["system"], kind, tuple(more), ChartOptions.from_json(c.get("opts")), as_plot)
 
 
 @dataclass
@@ -526,8 +530,8 @@ class ChartLayout:
         if entry_id.startswith("g:"):
             key = entry_id[2:]
             original = next(c for c in self._default_by_name[name].charts if chart_key(c) == key)
-            same_shape = (spec.y, spec.more, spec.system, spec.kind) == (
-                original.y, original.more, original.system, original.kind
+            same_shape = (spec.y, spec.more, spec.system, spec.kind, spec.as_plot) == (
+                original.y, original.more, original.system, original.kind, original.as_plot
             )
             if same_shape:
                 self._override(self.custom.edited, name, key, None, None)

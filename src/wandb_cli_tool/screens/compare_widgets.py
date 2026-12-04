@@ -29,7 +29,7 @@ from ..tables import TableData
 from .chart_widgets import (
     CHART_CLASS, DEBOUNCE, FULL_PLOT_MAX_POINTS, NOTE_HEIGHT, PLOT_HEIGHT, PLOT_MAX_POINTS,
     CachedPlotextPlot, StepSlider, _NAV_BINDINGS, apply_axis_options, is_dark, note_renderable,
-    plot_note, plot_series, table_height,
+    draw_value_lines, plot_note, plot_series, table_height,
 )
 from .audio_widgets import AudioPlayerView, play_label, toggle_playback
 from .chart_viewer import ChartViewerScreen
@@ -163,6 +163,85 @@ class CompareBarView(CompareBase, Widget):
             return Text("loading…", style="dim")
         opts = self.chart.opts
         return render_grouped_bars(self.groups, self._colors(), max(self.content_size.width, 20), opts.ymin, opts.ymax)
+
+
+class CompareBarPlotView(CompareBase, CachedPlotextPlot):
+    """A bar chart drawn as a plot: the metric names along the x-axis, one line per run."""
+
+    can_focus = True
+    BINDINGS = [Binding("enter", "open_chart", "Open plot"), *_NAV_BINDINGS]
+    DEFAULT_CSS = """
+    CompareBarPlotView { height: 20; border: round $primary; margin-bottom: 1; }
+    CompareBarPlotView:focus { border: round $accent; }
+    """
+
+    def __init__(
+        self, chart: CompareChart, index: int, run_labels: Sequence[str], *, full_screen: bool = False
+    ) -> None:
+        super().__init__()
+        self._init_compare(chart, index, run_labels)
+        self.full_screen = full_screen
+        self.groups: list[Group] | None = None
+        self.note: str | None = None
+        self.error = ""
+        if full_screen:
+            self.can_focus = False
+            self.add_class("viewer-full")
+
+    def render(self) -> RenderableType:
+        if self.note is not None:
+            return note_renderable(self.note)
+        if self.error:
+            return Text(f"Error: {self.error}", style="red")
+        if self.groups is None:
+            return Text("loading…", style="dim")
+        return self._render_plot()
+
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action == "open_chart":
+            return not self.full_screen and self.groups is not None and self.note is None and not self.error
+        return True
+
+    def action_open_chart(self) -> None:
+        if self.full_screen or self.groups is None or self.note is not None or self.error:
+            return
+        full = CompareBarPlotView(self.chart, 0, self.run_labels, full_screen=True)
+        groups = list(self.groups)
+        legend = list(zip(self.run_labels, self._colors()))
+        self.app.push_screen(
+            ChartViewerScreen(full, title=self.chart.title, legend=legend, populate=lambda: full.show(groups))
+        )
+
+    def _changed(self) -> None:
+        self._invalidate_plot()
+        self.refresh()
+        if self.is_attached and self.has_focus_within:
+            self.refresh_bindings()
+
+    def show(self, groups: list[Group]) -> None:
+        self.groups, self.note, self.error = groups, None, ""
+        plt = self.plt
+        plt.clear_figure()
+        colors = self._colors()
+        names = [name for name, _ in groups]
+        lines = [
+            (label if len(self.run_labels) > 1 else None, colors[i], [values[i] for _, values in groups])
+            for i, label in enumerate(self.run_labels)
+        ]
+        lines.reverse()  # the first run is drawn last, on top
+        draw_value_lines(plt, names, lines, self.chart.opts)
+        self.border_subtitle = plain_title(f"axis {self.chart.opts.range_text()}") if self.chart.opts.range_text() else ""
+        self._changed()
+
+    def show_unavailable(self, message: str) -> None:
+        self.note, self.groups, self.error = message, None, ""
+        if not self.full_screen:
+            self.styles.height = NOTE_HEIGHT
+        self._changed()
+
+    def fail(self, message: str) -> None:
+        self.error = message
+        self._changed()
 
 
 class ComparePlotView(CompareBase, CachedPlotextPlot):
