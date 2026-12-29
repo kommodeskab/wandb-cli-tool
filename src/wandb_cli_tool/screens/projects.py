@@ -4,12 +4,14 @@ from typing import TYPE_CHECKING, Iterator
 
 from rich.console import RenderableType
 from rich.text import Text
+from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.widgets import DataTable
+from textual.widgets import DataTable, Input
 
 from ..formatting import fmt_count, fmt_time
 from ..pins import Pins, pinned_first
 from .browse import BrowseScreen, Item, items_from_cache
+from .filterinput import FilterInput
 from .runs import RunsScreen
 
 if TYPE_CHECKING:
@@ -18,12 +20,16 @@ if TYPE_CHECKING:
 
 class ProjectsScreen(BrowseScreen):
     BINDINGS = [
+        Binding("slash", "filter", "Filter"),
+        Binding("escape", "clear_filter", "Clear filter"),
         Binding("r", "reload", "Refresh"),
         Binding("p", "pin", "Pin"),
+        Binding("ctrl+t", "app.change_theme", "Theme", key_display="Ctrl+T"),
         Binding("e", "app.change_entity", "Change entity"),
         Binding("l", "app.logout", "Logout"),
         Binding("q", "app.quit", "Quit"),
     ]
+    DEFAULT_CSS = "#filter { display: none; margin: 0 1; }"
     columns = ("Project", "Last run", "Runs", "Active")
     empty_text = "No projects for this entity."
     app: "WandbCliApp"
@@ -33,6 +39,10 @@ class ProjectsScreen(BrowseScreen):
         self.entity = entity
         self.title_text = f"Projects — {entity}"
         self.pinned: list[str] = []
+        self.filter_text = ""
+
+    def compose_before_table(self) -> ComposeResult:
+        yield FilterInput(placeholder="Filter projects…", id="filter")
 
     def prepare(self) -> None:
         self.pins = Pins(self.app.preferences, self.entity)
@@ -42,7 +52,57 @@ class ProjectsScreen(BrowseScreen):
         return pinned_first(items, self.pinned, lambda i: i.key)
 
     def has_custom_order(self) -> bool:
-        return bool(self.pinned)
+        return bool(self.pinned) or bool(self.filter_text)
+
+    def _matches(self, item: Item) -> bool:
+        return all(word in item.key.lower() for word in self.filter_text.lower().split())
+
+    def _add_row(self, item: Item) -> None:
+        if self._matches(item):
+            super()._add_row(item)
+
+    def status_suffix(self) -> str:
+        filtered = (
+            f"  ·  filter “{self.filter_text}”: {sum(self._matches(i) for i in self._items.values())} shown"
+            if self.filter_text else ""
+        )
+        active_total = sum(int(i.cells[3]) for i in self._items.values() if i.cells[3].isdigit())
+        active = f"  ·  {active_total} active" if active_total > 0 else ""
+        return filtered + active
+
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        if action == "clear_filter":
+            return bool(self.is_mounted and self.query_one("#filter", Input).display)
+        return True
+
+    def action_filter(self) -> None:
+        box = self.query_one("#filter", Input)
+        box.display = True
+        box.focus()
+        self.refresh_bindings()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id == "filter":
+            event.stop()
+            self.filter_text = event.value.strip()
+            self.resort()
+            self._status_done()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "filter":
+            event.stop()
+            self.query_one("#items", DataTable).focus()
+
+    def action_focus_results(self) -> None:
+        self.query_one("#items", DataTable).focus()
+
+    def action_clear_filter(self) -> None:
+        box = self.query_one("#filter", Input)
+        if box.display:
+            box.value = ""
+            box.display = False
+            self.query_one("#items", DataTable).focus()
+            self.refresh_bindings()
 
     def fetch(self) -> Iterator[Item]:
         for p in self.app.client.iter_projects(self.entity):

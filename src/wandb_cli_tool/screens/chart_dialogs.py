@@ -246,7 +246,7 @@ class XAxisPicker(Vertical):
     XAxisPicker .combo-bar { height: auto; width: 1fr; }
     XAxisPicker .combo-bar Input { width: 1fr; }
     XAxisPicker .combo-arrow { width: 3; height: 3; content-align: center middle; color: $text-muted; }
-    XAxisPicker .combo-list { display: none; height: auto; max-height: 8; border: tall $primary; }
+    XAxisPicker .combo-list { display: none; height: auto; max-height: 8; border: tall $primary; margin-right: 3; }
     """
     FILTER_ID = "x-filter"
     CHOICES_ID = "x-choices"
@@ -478,7 +478,7 @@ class PlotDialog(CancellableDialog):
         ("ctrl+down", "move(1)", "Move down"),
     ]
     DEFAULT_CSS = """
-    PlotDialog > Vertical { width: 106; max-width: 96%; height: auto; max-height: 96%; border: round $accent; padding: 0 2; background: $surface; }
+    PlotDialog > Vertical { width: 106; max-width: 96%; height: auto; max-height: 96%; border: round $accent; padding: 1 2 1 2; background: $surface; }
     PlotDialog #fields { height: auto; max-height: 76vh; }
     PlotDialog #fields Horizontal { height: auto; margin-top: 0; }
     PlotDialog #buttons { height: auto; margin-top: 1; }
@@ -590,7 +590,7 @@ class BarDialog(CancellableDialog):
         ("ctrl+down", "move(1)", "Move down"),
     ]
     DEFAULT_CSS = """
-    BarDialog > Vertical { width: 92; max-width: 96%; height: auto; max-height: 96%; border: round $accent; padding: 0 2; background: $surface; }
+    BarDialog > Vertical { width: 92; max-width: 96%; height: auto; max-height: 96%; border: round $accent; padding: 1 2 1 2; background: $surface; }
     BarDialog #fields { height: auto; max-height: 76vh; }
     BarDialog #buttons { height: auto; margin-top: 1; }
     BarDialog #order { height: auto; max-height: 10; margin-bottom: 0; }
@@ -718,7 +718,7 @@ class ChartOptionsDialog(CancellableDialog):
         ("ctrl+down", "move(1)", "Move down"),
     ]
     DEFAULT_CSS = """
-    ChartOptionsDialog > Vertical { width: 108; max-width: 96%; height: auto; max-height: 96%; border: round $accent; padding: 0 2; background: $surface; }
+    ChartOptionsDialog > Vertical { width: 108; max-width: 96%; height: auto; max-height: 96%; border: round $accent; padding: 1 2 1 2; background: $surface; }
     ChartOptionsDialog #fields { height: auto; max-height: 76vh; }
     ChartOptionsDialog #fields Horizontal { height: auto; margin-top: 0; }
     ChartOptionsDialog #buttons { height: auto; margin-top: 1; }

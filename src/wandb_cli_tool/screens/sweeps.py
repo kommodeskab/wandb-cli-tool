@@ -17,19 +17,12 @@ from ..pins import Pins, pinned_first
 from .browse import BrowseScreen, Item, items_from_cache
 from .dialogs import ConfirmDialog
 from .filterinput import FilterInput
-from .sweep import SweepScreen
+from .sweep import SWEEP_STATE_STYLES, SweepScreen
 
 if TYPE_CHECKING:
     from ..app import WandbCliApp
 
 WATCH_SECONDS = 30
-SWEEP_STATE_STYLES = {
-    "RUNNING": "bold green",
-    "PAUSED": "yellow",
-    "FINISHED": "",
-    "CANCELED": "red",
-    "PENDING": "cyan",
-}
 
 
 def sweep_runs_text(run_count: int | None, expected: int | None) -> str:

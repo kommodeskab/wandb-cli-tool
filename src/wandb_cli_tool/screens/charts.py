@@ -71,17 +71,18 @@ class ChartsPane(ChartEditing, Vertical):
 
     DEFAULT_CSS = """
     ChartsPane { height: 1fr; }
-    ChartsPane #panels { width: 30; border: round $primary; }
+    ChartsPane #panels { width: 30; height: 1fr; border: round $primary; }
     ChartsPane #panels:focus { border: round $accent; }
     ChartsPane #charts { width: 1fr; }
     ChartsPane #status { color: $text-muted; padding: 0 1; }
     """
     app: "WandbCliApp"
 
-    def __init__(self, ref: RunRef, name: str, **kwargs) -> None:
+    def __init__(self, ref: RunRef, name: str, *, initial_panel: str | None = None, **kwargs) -> None:
         super().__init__(**kwargs)
         self.ref = ref
         self.run_name = name
+        self._initial_panel = initial_panel
         self.ready = False
         self._started = False
         self.metrics: list[str] = []
@@ -125,6 +126,9 @@ class ChartsPane(ChartEditing, Vertical):
         with Horizontal():
             yield OptionList(id="panels")
             yield VerticalScroll(id="charts")
+
+    def on_mount(self) -> None:
+        self.query_one("#panels", OptionList).border_title = plain_title("Panels")
 
     def activate(self) -> None:
         if not self._started:
@@ -198,6 +202,9 @@ class ChartsPane(ChartEditing, Vertical):
             ),
             self.app.layout_store.load(self._layout_key),
         )
+        if self._initial_panel and self.panels:
+            self.selected = self.chart_layout.index_of(self._initial_panel)
+            self._initial_panel = None
         self.ready = True
         self._last_refresh = datetime.now()
         self._apply_timer()

@@ -13,6 +13,7 @@ from .config import Credentials
 from .layout_store import LayoutStore
 from .preferences import Preferences
 from .player import AudioPlayer
+from .screens.dialogs import ThemeDialog
 from .screens.login import EntityScreen, LoginScreen
 from .screens.projects import ProjectsScreen
 
@@ -31,6 +32,7 @@ class WandbCliApp(App):
         Binding("q", "quit", "Quit", show=False),
         Binding("e", "change_entity", "Change entity", show=False),
         Binding("l", "logout", "Logout", show=False),
+        Binding("ctrl+t", "change_theme", "Theme", show=False, key_display="Ctrl+T"),
     ]
 
     def __init__(
@@ -75,6 +77,9 @@ class WandbCliApp(App):
         return CachedClient(WandbApiClient(api_key), self.cache)
 
     def on_mount(self) -> None:
+        saved_theme = self.preferences.get("theme")
+        if isinstance(saved_theme, str) and saved_theme in self.available_themes:
+            self.theme = saved_theme
         creds = config.load()
         if creds and creds.entity:
             self._start(creds)
@@ -112,6 +117,17 @@ class WandbCliApp(App):
         if self.creds is None or isinstance(self.screen, EntityScreen):
             return
         self.push_screen(EntityScreen(self.creds.entity), self._on_entity)
+
+    def action_change_theme(self) -> None:
+        if isinstance(self.screen, ThemeDialog):
+            return
+        themes = sorted(t for t in self.available_themes if t != "textual-ansi" or t == self.theme)
+        self.push_screen(ThemeDialog(self.theme, themes), self._on_theme)
+
+    def _on_theme(self, theme: str | None) -> None:
+        if theme and theme in self.available_themes:
+            self.theme = theme
+            self.preferences.set("theme", theme)
 
     def _on_entity(self, entity: str | None) -> None:
         if entity and self.creds and entity != self.creds.entity:

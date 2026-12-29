@@ -13,8 +13,17 @@ textual-image's own sixel widget (0.12.0 in particular) can draw outside its are
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 from typing import Iterable
+
+try:
+    if sys.__stdin__ is None or not sys.__stdin__.isatty():
+        import textual_image._terminal as _ti_term
+
+        _ti_term.is_tty = False
+except Exception:
+    pass
 
 import textual_image.widget as tiw
 from rich.control import Control

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Sequence
 
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
@@ -20,6 +21,7 @@ class CancellableDialog(ModalScreen):
     DEFAULT_CSS = """
     CancellableDialog { align: center middle; }
     CancellableDialog Horizontal { height: auto; margin-top: 1; }
+    CancellableDialog Button { margin-right: 1; }
     """
 
     def _submit(self) -> None:
@@ -403,6 +405,7 @@ class ConfirmDialog(ModalScreen[bool]):
     ConfirmDialog { align: center middle; }
     ConfirmDialog > Vertical { width: 84; height: auto; max-height: 90%; border: round $warning; padding: 1 2; background: $surface; }
     ConfirmDialog Horizontal { height: auto; margin-top: 1; }
+    ConfirmDialog Button { margin-right: 1; }
     """
 
     def __init__(self, title: str, body: str, yes: str = "Yes", no: str = "No") -> None:
@@ -429,3 +432,50 @@ class ConfirmDialog(ModalScreen[bool]):
 
     def action_no(self) -> None:
         self.dismiss(False)
+
+
+class ThemeDialog(CancellableDialog):
+    """Pick a built-in Textual theme with live preview (Esc reverts, Enter saves)."""
+
+    DEFAULT_CSS = """
+    ThemeDialog > Vertical { width: 52; height: auto; max-height: 80%; border: round $accent; padding: 1 2; background: $surface; }
+    ThemeDialog OptionList { height: auto; max-height: 16; margin-top: 1; }
+    """
+
+    def __init__(self, current: str, themes: Sequence[str]) -> None:
+        super().__init__()
+        self.initial_theme = current
+        self.themes = list(themes)
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label("Select theme")
+            yield OptionList(
+                *[Option(plain(t), id=t) for t in self.themes],
+                id="themes",
+            )
+
+    def on_mount(self) -> None:
+        options = self.query_one("#themes", OptionList)
+        options.focus()
+        if self.initial_theme in self.themes:
+            options.highlighted = self.themes.index(self.initial_theme)
+
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        if event.option_list.id == "themes" and event.option.id:
+            self.app.theme = str(event.option.id)
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        self.dismiss(str(event.option.id))
+
+    def action_cancel(self) -> None:
+        self.app.theme = self.initial_theme
+        self.dismiss(None)
+
+    def _submit(self) -> None:
+        options = self.query_one("#themes", OptionList)
+        if options.highlighted is not None and 0 <= options.highlighted < len(self.themes):
+            self.dismiss(self.themes[options.highlighted])
+        else:
+            self.action_cancel()

@@ -418,3 +418,69 @@ async def test_cached_and_hostile_project_names_work_with_pins(make_app):
         GatedClient.gate.set()
         await settle(pilot, 5)
         assert prompts(app2.screen) == ["★ [bold]proj [/x]", "alpha"]
+
+
+async def test_projects_filter_and_clear_with_escape(make_app):
+    from wandb_cli_tool.screens.keybar import KeyBar
+
+    config.save(Credentials("k", "me"))
+    app = make_app()
+    async with app.run_test(size=(130, 40)) as pilot:
+        await settle(pilot, 4)
+        assert prompts(app.screen) == ["alpha", "beta"]
+        bar = app.screen.query_one(KeyBar).query_one("KeyLine").render().plain.replace("\xa0", " ")
+        assert "Clear filter" not in bar
+        assert app.screen.check_action("clear_filter", ()) is False
+
+        await pilot.press("slash", *"bet")
+        await settle(pilot, 2)
+        assert prompts(app.screen) == ["beta"]
+        status = str(app.screen.query_one("#status", Static).render())
+        assert "filter “bet”: 1 shown" in status
+        assert app.screen.check_action("clear_filter", ()) is True
+        bar = app.screen.query_one(KeyBar).query_one("KeyLine").render().plain.replace("\xa0", " ")
+        assert "Clear filter" in bar
+
+        await pilot.press("escape")
+        await settle(pilot, 2)
+        assert prompts(app.screen) == ["alpha", "beta"]
+        assert app.screen.check_action("clear_filter", ()) is False
+
+
+async def test_theme_dialog_previews_cancels_and_persists(make_app):
+    from wandb_cli_tool.screens.dialogs import ThemeDialog
+
+    config.save(Credentials("k", "me"))
+    app = make_app()
+    async with app.run_test(size=(130, 40)) as pilot:
+        await settle(pilot, 4)
+        original = app.theme
+        await pilot.press("ctrl+t")
+        await settle(pilot, 2)
+        assert isinstance(app.screen, ThemeDialog)
+        options = app.screen.query_one("#themes", OptionList)
+        other_idx = next(i for i in range(options.option_count) if str(options.get_option_at_index(i).id) != original)
+        other_name = str(options.get_option_at_index(other_idx).id)
+        options.highlighted = other_idx
+        await settle(pilot, 2)
+        assert app.theme == other_name  # live preview
+        await pilot.press("escape")
+        await settle(pilot, 2)
+        assert app.theme == original  # reverted on Esc
+        assert app.preferences.get("theme") is None
+
+        await pilot.press("ctrl+t")
+        await settle(pilot, 2)
+        options = app.screen.query_one("#themes", OptionList)
+        options.highlighted = other_idx
+        await settle(pilot, 2)
+        await pilot.press("enter")
+        await settle(pilot, 2)
+        assert app.theme == other_name
+        assert app.preferences.get("theme") == other_name
+
+    # Re-opening the app restores the saved theme.
+    app2 = make_app()
+    async with app2.run_test(size=(130, 40)) as pilot:
+        await settle(pilot, 2)
+        assert app2.theme == other_name

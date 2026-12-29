@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import math
+from functools import lru_cache
+from pathlib import Path
 from typing import TYPE_CHECKING, Sequence
 
 from .charts import DEFAULT_FONT_SIZE, ChartOptions
@@ -29,13 +31,49 @@ MAX_LABEL_CHARS = 24
 ROTATE_DEG = 24
 
 
+_FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "/System/Library/Fonts/Helvetica.ttc",
+    "C:/Windows/Fonts/segoeui.ttf",
+    "C:/Windows/Fonts/arial.ttf",
+)
+
+
+@lru_cache(maxsize=64)
 def _load_font(size: int):
     from PIL import ImageFont
 
+    for candidate in _FONT_CANDIDATES:
+        if Path(candidate).is_file():
+            try:
+                return ImageFont.truetype(candidate, size=size)
+            except OSError:
+                continue
     try:
         return ImageFont.load_default(size=size)
     except TypeError:
         return ImageFont.load_default()
+
+
+def _vis_scale(cell_h: float) -> float:
+    return max(0.85, min(2.4, float(cell_h) / 20.0))
+
+
+def _render_text_rgba(text: str, font, rgba: tuple[int, int, int, int], pad: int = 8):
+    from PIL import Image, ImageDraw
+
+    probe = ImageDraw.Draw(Image.new("RGBA", (1, 1), (0, 0, 0, 0)))
+    bbox = probe.textbbox((0, 0), text, font=font)
+    w = max(1, bbox[2] - bbox[0])
+    h = max(1, bbox[3] - bbox[1])
+    img = Image.new("RGBA", (w + pad * 2, h + pad * 2), (0, 0, 0, 0))
+    ImageDraw.Draw(img).text((pad - bbox[0], pad - bbox[1]), text, font=font, fill=rgba)
+    return img
 
 
 def _resolve_fonts(font_size: float | None, cell_h: float = 20.0, max_h: int = 2000):
@@ -116,6 +154,7 @@ def render_parallel_coords_pil(
     draw = ImageDraw.Draw(base)
 
     title_font, tick_font, _title_px, tick_px = _resolve_fonts(font_size, cell_h, H)
+    vs = _vis_scale(cell_h)
 
     rotated_labels: list[Image.Image] = []
     max_lbl_h = 0
@@ -123,11 +162,7 @@ def render_parallel_coords_pil(
         raw = f"{ax.label} (log)" if ax.is_log else ax.label
         if len(raw) > MAX_LABEL_CHARS:
             raw = raw[: MAX_LABEL_CHARS - 1] + "…"
-        tw, th = _text_size(draw, raw, title_font)
-        pad = 6
-        lbl_img = Image.new("RGBA", (tw + pad * 2, th + pad * 2), (0, 0, 0, 0))
-        lbl_draw = ImageDraw.Draw(lbl_img)
-        lbl_draw.text((pad, pad), raw, font=title_font, fill=(*text_rgb, 255))
+        lbl_img = _render_text_rgba(raw, title_font, (*text_rgb, 255), pad=8)
         rot = lbl_img.rotate(ROTATE_DEG, resample=Image.Resampling.BICUBIC, expand=True)
         rotated_labels.append(rot)
         max_lbl_h = max(max_lbl_h, rot.height)
@@ -154,8 +189,9 @@ def render_parallel_coords_pil(
     def y_to_px(y_norm: float) -> float:
         return y_bottom - y_norm * (y_bottom - y_top)
 
+    axis_w = max(2, round(2 * vs))
     for x in axis_xs[:-1]:
-        draw.line([(x, y_top), (x, y_bottom)], fill=axis_color, width=2)
+        draw.line([(x, y_top), (x, y_bottom)], fill=axis_color, width=axis_w)
 
     poly_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     poly_draw = ImageDraw.Draw(poly_layer)
@@ -165,33 +201,34 @@ def render_parallel_coords_pil(
         rgb = gradient_rgb(run.goodness, dark)
         if total_runs <= 12:
             alpha = 215
-            width_px_line = 4
+            width_px_line = max(3, round(4 * vs))
         else:
             alpha = round(105 + 140 * rank_frac)
-            width_px_line = 5 if rank_frac >= 0.75 else 3
+            width_px_line = max(3, round((5 if rank_frac >= 0.75 else 3) * vs))
         rgba = (*rgb, alpha)
         for seg in run.segments:
             pts = [(axis_xs[int(k)], y_to_px(y)) for k, y in seg]
             if len(pts) == 1:
                 px, py = pts[0]
-                r = 7
+                r = max(5, round(7 * vs))
                 poly_draw.ellipse((px - r, py - r, px + r, py + r), fill=rgba)
             else:
                 poly_draw.line(pts, fill=rgba, width=width_px_line, joint="curve")
-                vr = 3 if total_runs > 25 else 4
+                vr = max(2, round((3 if total_runs > 25 else 4) * vs))
                 for px, py in pts:
                     poly_draw.ellipse((px - vr, py - vr, px + vr, py + vr), fill=rgba)
     base = Image.alpha_composite(base, poly_layer)
     draw = ImageDraw.Draw(base)
 
     score_x = axis_xs[-1]
+    score_w = max(4, round(6 * vs))
     grad_steps = max(40, int(y_bottom - y_top))
     for s in range(grad_steps):
         f0 = s / grad_steps
         f1 = (s + 1) / grad_steps
         fm = (f0 + f1) / 2.0
         t = fm if data.higher_is_better else (1.0 - fm)
-        draw.line([(score_x, y_to_px(f0)), (score_x, y_to_px(f1))], fill=(*gradient_rgb(t, dark), 255), width=6)
+        draw.line([(score_x, y_to_px(f0)), (score_x, y_to_px(f1))], fill=(*gradient_rgb(t, dark), 255), width=score_w)
 
     cbar_x0 = x_right + cbar_gap
     cbar_x1 = cbar_x0 + cbar_w
@@ -199,11 +236,13 @@ def render_parallel_coords_pil(
         y_norm = (y_bottom - py) / max(1.0, y_bottom - y_top)
         t = y_norm if data.higher_is_better else (1.0 - y_norm)
         draw.line([(cbar_x0, py), (cbar_x1, py)], fill=(*gradient_rgb(t, dark), 255), width=1)
-    draw.rectangle((cbar_x0, y_top, cbar_x1, y_bottom), outline=(*border_rgb, 255), width=2)
+    draw.rectangle((cbar_x0, y_top, cbar_x1, y_bottom), outline=(*border_rgb, 255), width=axis_w)
     goal_top = "best" if data.higher_is_better else "worst"
     goal_bot = "worst" if data.higher_is_better else "best"
-    draw.text((cbar_x1 + 10, max(2, int(y_top - tick_px // 2))), goal_top, font=tick_font, fill=(*muted_rgb, 255))
-    draw.text((cbar_x1 + 10, min(H - tick_px - 2, int(y_bottom - tick_px // 2))), goal_bot, font=tick_font, fill=(*muted_rgb, 255))
+    bt = draw.textbbox((0, 0), goal_top, font=tick_font)
+    bb = draw.textbbox((0, 0), goal_bot, font=tick_font)
+    draw.text((cbar_x1 + 10, max(2, int(y_top - bt[1]))), goal_top, font=tick_font, fill=(*muted_rgb, 255))
+    draw.text((cbar_x1 + 10, min(H - (bb[3] - bb[1]) - 2, int(y_bottom - (bb[3] - bb[1]) - bb[1]))), goal_bot, font=tick_font, fill=(*muted_rgb, 255))
 
     pill_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     pill_draw = ImageDraw.Draw(pill_layer)
@@ -256,7 +295,7 @@ def _axis_range(
         lo -= pad
         hi += pad
     else:
-        pad = (hi - lo) * 0.04
+        pad = (hi - lo) * 0.05
         if fixed_lo is None:
             lo -= pad
         if fixed_hi is None:
@@ -314,16 +353,12 @@ def _draw_legend_pill(draw, items: Sequence[tuple[tuple[int, int, int], str]], x
 
 
 def _render_y_label(base, y_label: str, font, text_rgb, y_top: int, y_bottom: int) -> None:
-    from PIL import Image, ImageDraw
+    from PIL import Image
 
     if not y_label:
         return
     raw = y_label if len(y_label) <= 32 else y_label[:31] + "…"
-    tmp = ImageDraw.Draw(base)
-    tw, th = _text_size(tmp, raw, font)
-    pad = 4
-    lbl = Image.new("RGBA", (tw + pad * 2, th + pad * 2), (0, 0, 0, 0))
-    ImageDraw.Draw(lbl).text((pad, pad), raw, font=font, fill=(*text_rgb, 245))
+    lbl = _render_text_rgba(raw, font, (*text_rgb, 245), pad=8)
     rot = lbl.rotate(90, resample=Image.Resampling.BICUBIC, expand=True)
     py = int((y_top + y_bottom) / 2 - rot.height / 2)
     base.alpha_composite(rot, dest=(10, max(4, py)))
@@ -348,18 +383,19 @@ def _measure_cartesian_margins(
     """Compute `(x_left, x_right, y_top, y_bottom, cbar_w, cbar_gap)` dynamically from text sizes."""
     max_ytw = max((_text_size(draw, lbl[:12], tick_font)[0] for _, lbl in y_ticks), default=24)
     y_lbl_w = (_text_size(draw, "Ag", title_font)[1] + 22) if y_label else 0
-    pad_left = min(int(W * 0.34), max(84, y_lbl_w + max_ytw + 28))
+    pad_left = min(int(W * 0.34), max(84, y_lbl_w + max_ytw + 30))
 
     cbar_w = max(20, min(36, W // 46)) if show_cbar else 0
     cbar_gap = max(22, int(W * 0.02)) if show_cbar else 0
     cbar_txt_w = max((_text_size(draw, s, tick_font)[0] for s in cbar_labels), default=0)
+    short_cl = color_label[:14] if color_label else ""
     if show_cbar:
-        lbl_half = (_text_size(draw, color_label[:12], tick_font)[0] // 2) if color_label else 0
-        pad_right = min(int(W * 0.28), cbar_gap + cbar_w + max(cbar_txt_w + 18, lbl_half + 18))
+        lbl_w = _text_size(draw, short_cl, tick_font)[0] if short_cl else 0
+        pad_right = min(int(W * 0.28), cbar_gap + cbar_w + max(cbar_txt_w + 20, lbl_w - cbar_w + 16))
     else:
         pad_right = max(36, int(W * 0.035))
 
-    cbar_hdr_h = (_text_size(draw, color_label[:12], tick_font)[1] + 18) if (show_cbar and color_label) else 0
+    cbar_hdr_h = (_text_size(draw, short_cl, tick_font)[1] + 24) if (show_cbar and short_cl) else 0
     pad_top = max(32, cbar_hdr_h, tick_px // 2 + 18)
 
     x_lbl_h = (_text_size(draw, "Ag", title_font)[1] + 18) if x_label else 10
@@ -373,7 +409,7 @@ def _measure_cartesian_margins(
     return x_left, x_right, y_top, y_bottom, cbar_w, cbar_gap
 
 
-def _draw_colorbar(draw, x_right: int, cbar_gap: int, cbar_w: int, y_top: int, y_bottom: int, lo: float, hi: float, higher_is_better: bool, color_label: str, tick_font, tick_px: int, dark: bool, border_rgb, muted_rgb, H: int) -> None:
+def _draw_colorbar(draw, x_right: int, cbar_gap: int, cbar_w: int, y_top: int, y_bottom: int, lo: float, hi: float, higher_is_better: bool, color_label: str, tick_font, tick_px: int, dark: bool, border_rgb, muted_rgb, H: int, W: int = 0) -> None:
     cbar_x0 = x_right + cbar_gap
     cbar_x1 = cbar_x0 + cbar_w
     for py in range(int(y_top), int(y_bottom) + 1):
@@ -383,12 +419,55 @@ def _draw_colorbar(draw, x_right: int, cbar_gap: int, cbar_w: int, y_top: int, y
     draw.rectangle((cbar_x0, y_top, cbar_x1, y_bottom), outline=(*border_rgb, 255), width=2)
     top_val = fmt_tick(hi if higher_is_better else lo)
     bot_val = fmt_tick(lo if higher_is_better else hi)
-    draw.text((cbar_x1 + 10, max(2, int(y_top - tick_px // 2))), top_val, font=tick_font, fill=(*muted_rgb, 255))
-    draw.text((cbar_x1 + 10, min(H - tick_px - 2, int(y_bottom - tick_px // 2))), bot_val, font=tick_font, fill=(*muted_rgb, 255))
+    bbox_t = draw.textbbox((0, 0), top_val, font=tick_font)
+    bbox_b = draw.textbbox((0, 0), bot_val, font=tick_font)
+    ty_top = max(2, int(y_top - bbox_t[1]))
+    bh = bbox_b[3] - bbox_b[1]
+    ty_bot = min(H - bh - 2, int(y_bottom - bh - bbox_b[1]))
+    draw.text((cbar_x1 + 10, ty_top), top_val, font=tick_font, fill=(*muted_rgb, 255))
+    draw.text((cbar_x1 + 10, ty_bot), bot_val, font=tick_font, fill=(*muted_rgb, 255))
     if color_label:
-        short = color_label if len(color_label) <= 12 else color_label[:11] + "…"
-        ctw, cth = _text_size(draw, short, tick_font)
-        draw.text((cbar_x0 + (cbar_w - ctw) // 2, max(2, y_top - cth - 8)), short, font=tick_font, fill=(*muted_rgb, 255))
+        short = color_label if len(color_label) <= 14 else color_label[:13] + "…"
+        cb = draw.textbbox((0, 0), short, font=tick_font)
+        ctw = cb[2] - cb[0]
+        cth = cb[3] - cb[1]
+        max_val_w = max(bbox_t[2] - bbox_t[0], bbox_b[2] - bbox_b[0])
+        block_x0 = cbar_x0
+        block_x1 = cbar_x1 + 10 + max_val_w
+        raw_cx = int((block_x0 + block_x1 - ctw) / 2)
+        min_cx = int(x_right + 6)
+        max_cx = max(min_cx, W - ctw - 6) if W else raw_cx
+        cx = max(min_cx, min(max_cx, raw_cx)) - cb[0]
+        cy = max(4 - cb[1], int(y_top - cth - 12 - cb[1]))
+        draw.text((cx, cy), short, font=tick_font, fill=(*muted_rgb, 255))
+
+
+def _draw_xy_ticks(draw, x_ticks, y_ticks, coord_to_px_x, coord_to_px_y, x_left, x_right, y_top, y_bottom, W, axis_color, text_rgb, tick_font, axis_w: int = 2) -> None:
+    last_tx_end = -10**9
+    for u, lbl in x_ticks:
+        px = coord_to_px_x(u)
+        if not (x_left - 2 <= px <= x_right + 2):
+            continue
+        draw.line([(px, y_bottom), (px, y_bottom + 7)], fill=axis_color, width=axis_w)
+        short = lbl if len(lbl) <= 14 else lbl[:13] + "…"
+        tw, _ = _text_size(draw, short, tick_font)
+        tx = max(4, min(W - tw - 4, int(px - tw / 2)))
+        if tx >= last_tx_end + 10:
+            draw.text((tx, int(y_bottom + 12)), short, font=tick_font, fill=(*text_rgb, 240))
+            last_tx_end = tx + tw
+
+    for v, lbl in y_ticks:
+        py = coord_to_px_y(v)
+        if not (y_top - 2 <= py <= y_bottom + 2):
+            continue
+        draw.line([(x_left - 7, py), (x_left, py)], fill=axis_color, width=axis_w)
+        short = lbl if len(lbl) <= 12 else lbl[:11] + "…"
+        bbox = draw.textbbox((0, 0), short, font=tick_font)
+        tw = max(1, bbox[2] - bbox[0])
+        th = max(1, bbox[3] - bbox[1])
+        tx = max(4, int(x_left - tw - 14))
+        ty = max(2, min(int(y_bottom - th), int(py - th / 2 - bbox[1])))
+        draw.text((tx, ty), short, font=tick_font, fill=(*text_rgb, 240))
 
 
 def render_scatter_pil(
@@ -424,6 +503,9 @@ def render_scatter_pil(
     base = Image.new("RGBA", (W, H), (*bg, 255))
     draw = ImageDraw.Draw(base)
     title_font, tick_font, title_px, tick_px = _resolve_fonts(opts.font_size, cell_h, H)
+    vs = _vis_scale(cell_h)
+    axis_w = max(2, round(2 * vs))
+    line_w = max(3, round(4 * vs))
 
     xs_all = [p.x for p in data.points]
     ys_all = [p.y for p in data.points]
@@ -485,52 +567,34 @@ def render_scatter_pil(
 
     layer = Image.new("RGBA", (max(1, int(x_right - x_left)), max(1, int(y_bottom - y_top))), (0, 0, 0, 0))
     ldraw = ImageDraw.Draw(layer)
-    r = 10 if len(data.points) <= 40 else (8 if len(data.points) <= 150 else 5)
+    base_r = 10 if len(data.points) <= 40 else (8 if len(data.points) <= 150 else 5)
+    r = max(4, round(base_r * vs))
+    dot_ow = max(2, round(2 * vs))
     for pt in data.points:
         if (opts.logx and pt.x <= 0) or (opts.logy and pt.y <= 0):
             continue
         lx, ly = to_local(pt.x, pt.y)
         rgb = hex_to_rgb(pt.color)
-        ldraw.ellipse((lx - r, ly - r, lx + r, ly + r), fill=(*rgb, 232), outline=dot_edge, width=2)
+        ldraw.ellipse((lx - r, ly - r, lx + r, ly + r), fill=(*rgb, 232), outline=dot_edge, width=dot_ow)
 
     legend_items: list[tuple[tuple[int, int, int], str]] = []
     if data.regression is not None:
         rpts = [to_local(x, y) for x, y in data.regression.line if (not opts.logx or x > 0) and (not opts.logy or y > 0)]
         if len(rpts) >= 2:
-            ldraw.line(rpts, fill=(*reg_rgb, 240), width=4)
+            ldraw.line(rpts, fill=(*reg_rgb, 240), width=line_w)
         legend_items.append((reg_rgb, f"OLS (R²={data.regression.r_squared:.3f})"))
 
     if data.pareto_line:
         ppts = [to_local(x, y) for x, y in data.pareto_line if (not opts.logx or x > 0) and (not opts.logy or y > 0)]
         if len(ppts) >= 2:
-            ldraw.line(ppts, fill=(*par_rgb, 245), width=4)
+            ldraw.line(ppts, fill=(*par_rgb, 245), width=line_w)
         legend_items.append((par_rgb, f"Pareto {data.pareto_mode}"))
 
     base.alpha_composite(layer, dest=(int(x_left), int(y_top)))
     draw = ImageDraw.Draw(base)
 
-    draw.rectangle((x_left, y_top, x_right, y_bottom), outline=axis_color, width=2)
-    last_tx_end = -10**9
-    for u, lbl in x_ticks:
-        px = coord_to_px_x(u)
-        if not (x_left - 2 <= px <= x_right + 2):
-            continue
-        draw.line([(px, y_bottom), (px, y_bottom + 7)], fill=axis_color, width=2)
-        short = lbl if len(lbl) <= 14 else lbl[:13] + "…"
-        tw, _ = _text_size(draw, short, tick_font)
-        tx = max(4, min(W - tw - 4, int(px - tw / 2)))
-        if tx >= last_tx_end + 10:
-            draw.text((tx, y_bottom + 11), short, font=tick_font, fill=(*text_rgb, 240))
-            last_tx_end = tx + tw
-
-    for v, lbl in y_ticks:
-        py = coord_to_px_y(v)
-        if not (y_top - 2 <= py <= y_bottom + 2):
-            continue
-        draw.line([(x_left - 7, py), (x_left, py)], fill=axis_color, width=2)
-        short = lbl if len(lbl) <= 12 else lbl[:11] + "…"
-        tw, th = _text_size(draw, short, tick_font)
-        draw.text((max(4, int(x_left - tw - 12)), int(py - th / 2)), short, font=tick_font, fill=(*text_rgb, 240))
+    draw.rectangle((x_left, y_top, x_right, y_bottom), outline=axis_color, width=axis_w)
+    _draw_xy_ticks(draw, x_ticks, y_ticks, coord_to_px_x, coord_to_px_y, x_left, x_right, y_top, y_bottom, W, axis_color, text_rgb, tick_font, axis_w=axis_w)
 
     if x_label:
         raw_x = x_label if len(x_label) <= 44 else x_label[:43] + "…"
@@ -544,7 +608,7 @@ def render_scatter_pil(
         _draw_colorbar(
             draw, x_right, cbar_gap, cbar_w, y_top, y_bottom,
             data.color_lo, data.color_hi, data.higher_is_better, color_label,
-            tick_font, tick_px, dark, border_rgb, muted_rgb, H,
+            tick_font, tick_px, dark, border_rgb, muted_rgb, H, W=W,
         )
 
     if legend_items:
@@ -584,6 +648,9 @@ def render_pca_pil(
     base = Image.new("RGBA", (W, H), (*bg, 255))
     draw = ImageDraw.Draw(base)
     title_font, tick_font, title_px, tick_px = _resolve_fonts(opts.font_size, cell_h, H)
+    vs = _vis_scale(cell_h)
+    axis_w = max(2, round(2 * vs))
+    line_w = max(3, round(4 * vs))
 
     xs_all = [p.pc1 for p in data.points]
     ys_all = [p.pc2 for p in data.points]
@@ -616,38 +683,20 @@ def render_pca_pil(
 
     layer = Image.new("RGBA", (max(1, int(x_right - x_left)), max(1, int(y_bottom - y_top))), (0, 0, 0, 0))
     ldraw = ImageDraw.Draw(layer)
-    r = 10 if len(data.points) <= 40 else (8 if len(data.points) <= 150 else 5)
+    base_r = 10 if len(data.points) <= 40 else (8 if len(data.points) <= 150 else 5)
+    r = max(4, round(base_r * vs))
+    dot_ow = max(2, round(2 * vs))
     for pt in data.points:
         lx = coord_to_px_x(pt.pc1) - x_left
         ly = coord_to_px_y(pt.pc2) - y_top
         rgb = hex_to_rgb(pt.color)
-        ldraw.ellipse((lx - r, ly - r, lx + r, ly + r), fill=(*rgb, 232), outline=dot_edge, width=2)
+        ldraw.ellipse((lx - r, ly - r, lx + r, ly + r), fill=(*rgb, 232), outline=dot_edge, width=dot_ow)
 
     base.alpha_composite(layer, dest=(int(x_left), int(y_top)))
     draw = ImageDraw.Draw(base)
 
-    draw.rectangle((x_left, y_top, x_right, y_bottom), outline=axis_color, width=2)
-    last_tx_end = -10**9
-    for u, lbl in x_ticks:
-        px = coord_to_px_x(u)
-        if not (x_left - 2 <= px <= x_right + 2):
-            continue
-        draw.line([(px, y_bottom), (px, y_bottom + 7)], fill=axis_color, width=2)
-        short = lbl if len(lbl) <= 14 else lbl[:13] + "…"
-        tw, _ = _text_size(draw, short, tick_font)
-        tx = max(4, min(W - tw - 4, int(px - tw / 2)))
-        if tx >= last_tx_end + 10:
-            draw.text((tx, y_bottom + 11), short, font=tick_font, fill=(*text_rgb, 240))
-            last_tx_end = tx + tw
-
-    for v, lbl in y_ticks:
-        py = coord_to_px_y(v)
-        if not (y_top - 2 <= py <= y_bottom + 2):
-            continue
-        draw.line([(x_left - 7, py), (x_left, py)], fill=axis_color, width=2)
-        short = lbl if len(lbl) <= 12 else lbl[:11] + "…"
-        tw, th = _text_size(draw, short, tick_font)
-        draw.text((max(4, int(x_left - tw - 12)), int(py - th / 2)), short, font=tick_font, fill=(*text_rgb, 240))
+    draw.rectangle((x_left, y_top, x_right, y_bottom), outline=axis_color, width=axis_w)
+    _draw_xy_ticks(draw, x_ticks, y_ticks, coord_to_px_x, coord_to_px_y, x_left, x_right, y_top, y_bottom, W, axis_color, text_rgb, tick_font, axis_w=axis_w)
 
     if x_label:
         raw_x = x_label if len(x_label) <= 44 else x_label[:43] + "…"
@@ -660,7 +709,7 @@ def render_pca_pil(
     _draw_colorbar(
         draw, x_right, cbar_gap, cbar_w, y_top, y_bottom,
         data.objective_lo, data.objective_hi, data.higher_is_better, color_label,
-        tick_font, tick_px, dark, border_rgb, muted_rgb, H,
+        tick_font, tick_px, dark, border_rgb, muted_rgb, H, W=W,
     )
 
     return base.convert("RGB").resize((w, h), Image.Resampling.BILINEAR)
@@ -698,6 +747,9 @@ def render_line_plot_pil(
     base = Image.new("RGBA", (W, H), (*bg, 255))
     draw = ImageDraw.Draw(base)
     title_font, tick_font, title_px, tick_px = _resolve_fonts(opts.font_size, cell_h, H)
+    vs = _vis_scale(cell_h)
+    axis_w = max(2, round(2 * vs))
+    line_w = max(3, round(4 * vs))
 
     filtered: list[tuple[tuple[int, int, int], list[Point]]] = []
     all_xs: list[float] = []
@@ -756,36 +808,16 @@ def render_line_plot_pil(
         lpts = [to_local(x, y) for x, y in pts]
         if len(lpts) == 1:
             lx, ly = lpts[0]
-            r = 9
+            r = max(6, round(9 * vs))
             ldraw.ellipse((lx - r, ly - r, lx + r, ly + r), fill=(*rgb, 255))
         else:
-            ldraw.line(lpts, fill=(*rgb, 240), width=4, joint="curve")
+            ldraw.line(lpts, fill=(*rgb, 240), width=line_w, joint="curve")
 
     base.alpha_composite(layer, dest=(int(x_left), int(y_top)))
     draw = ImageDraw.Draw(base)
 
-    draw.rectangle((x_left, y_top, x_right, y_bottom), outline=axis_color, width=2)
-    last_tx_end = -10**9
-    for u, lbl in x_ticks:
-        px = coord_to_px_x(u)
-        if not (x_left - 2 <= px <= x_right + 2):
-            continue
-        draw.line([(px, y_bottom), (px, y_bottom + 7)], fill=axis_color, width=2)
-        short = lbl if len(lbl) <= 14 else lbl[:13] + "…"
-        tw, _ = _text_size(draw, short, tick_font)
-        tx = max(4, min(W - tw - 4, int(px - tw / 2)))
-        if tx >= last_tx_end + 10:
-            draw.text((tx, y_bottom + 11), short, font=tick_font, fill=(*text_rgb, 240))
-            last_tx_end = tx + tw
-
-    for v, lbl in y_ticks:
-        py = coord_to_px_y(v)
-        if not (y_top - 2 <= py <= y_bottom + 2):
-            continue
-        draw.line([(x_left - 7, py), (x_left, py)], fill=axis_color, width=2)
-        short = lbl if len(lbl) <= 12 else lbl[:11] + "…"
-        tw, th = _text_size(draw, short, tick_font)
-        draw.text((max(4, int(x_left - tw - 12)), int(py - th / 2)), short, font=tick_font, fill=(*text_rgb, 240))
+    draw.rectangle((x_left, y_top, x_right, y_bottom), outline=axis_color, width=axis_w)
+    _draw_xy_ticks(draw, x_ticks, y_ticks, coord_to_px_x, coord_to_px_y, x_left, x_right, y_top, y_bottom, W, axis_color, text_rgb, tick_font, axis_w=axis_w)
 
     if x_label:
         raw_x = x_label if len(x_label) <= 44 else x_label[:43] + "…"

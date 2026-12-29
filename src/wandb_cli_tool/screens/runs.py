@@ -515,7 +515,8 @@ class RunsScreen(BrowseScreen):
     def open_item(self, item: Item) -> None:
         ref = self._ref(item)
         groups, tags = self.known_groups_and_tags()
-        self.app.push_screen(RunScreen(ref, item.label, groups, tags))
+        siblings = [(self._ref(i), i.label) for i in self.display_order(list(self._items.values())) if self._matches(i)]
+        self.app.push_screen(RunScreen(ref, item.label, groups, tags, siblings=siblings))
 
     def known_groups_and_tags(self) -> tuple[list[str], list[str]]:
         """Groups and tags in use in this project (from the loaded run list)."""

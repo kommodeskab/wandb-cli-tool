@@ -697,3 +697,52 @@ async def test_pca_hires_yaxis_placement_and_centered_colormap():
         await pilot.press("escape")
         await settle(pilot, 4)
         assert errors == []
+
+
+async def test_sweep_sort_dialog_best_run_header_width_and_progress_bar():
+    from wandb_cli_tool.screens.run import RunScreen
+    from wandb_cli_tool.screens.sweep import SweepSortDialog
+
+    app = make_sweep_app()
+    async with app.run_test(size=(150, 48)) as pilot:
+        await settle(pilot, 5)
+        await pilot.press("enter")
+        await settle(pilot, 6)
+        await pilot.press("x")
+        await settle(pilot, 6)
+        await pilot.press("enter")  # sw1 (4 / 10 runs, maximize score)
+        await settle(pilot, 8)
+        screen = app.screen
+        assert isinstance(screen, SweepScreen)
+
+        # Header arrow is not truncated by narrow column content width.
+        table = screen.query_one("#sweep-runs", DataTable)
+        obj_col = next(c for k, c in table.columns.items() if str(k.value) == "Objective")
+        assert str(obj_col.label) == "Objective ↓"
+        assert obj_col.content_width >= obj_col.label.cell_len
+
+        # `s` opens SweepSortDialog; selecting Objective flips ascending.
+        await pilot.press("s")
+        await settle(pilot, 3)
+        assert isinstance(app.screen, SweepSortDialog)
+        await pilot.press("enter")  # flip Objective ↓ -> ↑
+        await settle(pilot, 4)
+        assert str(table.get_row_at(0)[2]) == "0.1"  # lowest score first
+
+        # Overview shows progress bar (4 / 10  40%).
+        await pilot.press("3")
+        await settle(pilot, 3)
+        ov_text = screen_text(app)
+        assert "4 / 10" in ov_text and "40%" in ov_text and "━" in ov_text
+
+        # `b` opens best run (r4, score 0.4).
+        await pilot.press("b")
+        await settle(pilot, 6)
+        assert isinstance(app.screen, RunScreen)
+        assert app.screen.ref.id == "r4"
+
+        # Pressing `x` on a run entered from its sweep pops right back to that SweepScreen.
+        await pilot.press("x")
+        await settle(pilot, 4)
+        assert isinstance(app.screen, SweepScreen)
+        assert app.screen.sweep_id == "sw1"

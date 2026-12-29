@@ -28,7 +28,7 @@ class CrossRunPlotsPane(ChartEditing, Vertical):
 
     DEFAULT_CSS = """
     CrossRunPlotsPane { height: 1fr; }
-    CrossRunPlotsPane #panels { width: 30; border: round $primary; }
+    CrossRunPlotsPane #panels { width: 30; height: 1fr; border: round $primary; }
     CrossRunPlotsPane #panels:focus { border: round $accent; }
     CrossRunPlotsPane #charts { width: 1fr; }
     CrossRunPlotsPane #status { color: $text-muted; padding: 0 1; }
@@ -83,6 +83,9 @@ class CrossRunPlotsPane(ChartEditing, Vertical):
         with Horizontal():
             yield OptionList(id="panels")
             yield VerticalScroll(id="charts")
+
+    def on_mount(self) -> None:
+        self.query_one("#panels", OptionList).border_title = plain_title("Panels")
 
     def _load_higher(self) -> set[str]:
         if not self._higher_key:

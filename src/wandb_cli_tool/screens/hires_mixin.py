@@ -135,21 +135,33 @@ class HiresMixin:
             dark = bool(self.app.current_theme.dark)
         except Exception:
             dark = True
+        theme_bg: tuple[int, int, int] | None = None
         try:
-            full_w = max(req.vp_w, self.app.size.width - 2)
-            full_h = max(req.vp_h, self.app.size.height - 4)
+            _, bg_color = zoom_img.background_colors
+            theme_bg = (bg_color.r, bg_color.g, bg_color.b)
+        except Exception:
+            theme_bg = None
+        try:
+            full_w = max(req.vp_w, self.app.size.width)
+            full_h = max(req.vp_h, self.app.size.height - 3)
         except Exception:
             full_w, full_h = req.vp_w, req.vp_h
-        self._render_hires_worker(token, payload, req, (full_w, full_h), dark)
+        self._render_hires_worker(token, payload, req, (full_w, full_h), dark, theme_bg)
 
     @work(thread=True, exclusive=True, group="hires")
     def _render_hires_worker(
-        self, token: int, payload: Any, req: FrameRequest, full_cells: tuple[int, int], dark: bool
+        self,
+        token: int,
+        payload: Any,
+        req: FrameRequest,
+        full_cells: tuple[int, int],
+        dark: bool,
+        theme_bg: tuple[int, int, int] | None = None,
     ) -> None:
         target_w = max(320, req.vp_w * req.cell_w)
         target_h = max(180, req.vp_h * req.cell_h)
         inline_cell_h = max(16.0, float(req.cell_h))
-        bg_rgb = req.background[:3] if req.background else None
+        bg_rgb = req.background[:3] if req.background else theme_bg
         img = self._hires_render_pil(payload, target_w, target_h, dark, bg_rgb, cell_h=inline_cell_h)
         out_dir = self.app.cache.root / "hires_plots"
         out_dir.mkdir(parents=True, exist_ok=True)

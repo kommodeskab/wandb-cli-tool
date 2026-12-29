@@ -218,7 +218,7 @@ class _CrossPlotBase(ChartBase, Vertical):
         if not self.full_screen:
             self.styles.height = NOTE_HEIGHT
         self.border_subtitle = ""
-        for child_id in ("#axis-hdr", "#plot", "#pc-body", "#right-cbar", "#grad-bar", "#hires-area"):
+        for child_id in ("#axis-hdr", "#plot", "#pc-body", "#pc-plot-row", "#right-cbar", "#grad-bar", "#hires-area"):
             for w in self.query(child_id):
                 w.display = False
         msg.display = True
@@ -233,7 +233,7 @@ class _CrossPlotBase(ChartBase, Vertical):
             self.styles.height = height
         for w in self.query("#note"):
             w.display = False
-        for child_id in ("#pc-body", "#axis-hdr", "#plot", "#right-cbar"):
+        for child_id in ("#pc-body", "#pc-plot-row", "#axis-hdr", "#plot", "#right-cbar"):
             for w in self.query(child_id):
                 w.display = True
 
@@ -261,7 +261,7 @@ class _CrossPlotBase(ChartBase, Vertical):
         )
 
 
-def _axis_cols_from_plot(plot: CachedPlotextPlot, n_axes: int, width: int) -> list[int]:
+def _axis_cols_from_plot(plot: CachedPlotextPlot, n_axes: int, width: int, height: int = 16) -> list[int]:
     """Compute horizontal character columns for equally spaced axes `0..n_axes-1`."""
     if n_axes <= 0:
         return []
@@ -269,6 +269,9 @@ def _axis_cols_from_plot(plot: CachedPlotextPlot, n_axes: int, width: int) -> li
         return [max(0, width // 2)]
     left, right = 1, max(1, width - 2)
     try:
+        h = max(6, height or plot.size.height or 14)
+        plot._plot.plotsize(width, h)
+        plot._plot._set_size(width, h)
         built = plot.plt.build()
         for line in ANSI_RE.sub("", built).splitlines():
             if "┌" in line and "┐" in line:
@@ -282,7 +285,8 @@ def _axis_cols_from_plot(plot: CachedPlotextPlot, n_axes: int, width: int) -> li
     except Exception:
         pass
     span = max(1, right - left)
-    return [left + round(span * k / (n_axes - 1)) for k in range(n_axes)]
+    total_x = float(n_axes - 1) + 0.16  # matches plt.xlim(-0.08, n_axes - 1 + 0.08)
+    return [left + round(span * (k + 0.08) / total_x) for k in range(n_axes)]
 
 
 class ParallelCoordsView(HiresMixin, _CrossPlotBase):
@@ -299,9 +303,9 @@ class ParallelCoordsView(HiresMixin, _CrossPlotBase):
     ParallelCoordsView { height: 24; border: round $primary; margin-bottom: 1; }
     ParallelCoordsView:focus { border: round $accent; }
     ParallelCoordsView #pc-body { height: 1fr; }
-    ParallelCoordsView #pc-left { width: 1fr; height: 1fr; }
+    ParallelCoordsView #pc-plot-row { height: 1fr; }
     ParallelCoordsView #axis-hdr { height: auto; padding: 0; }
-    ParallelCoordsView #plot { height: 1fr; }
+    ParallelCoordsView #plot { width: 1fr; height: 1fr; }
     ParallelCoordsView #right-cbar { width: auto; height: 1fr; padding: 0 1; content-align: left middle; }
     ParallelCoordsView #hires-area { height: 1fr; display: none; align: center middle; }
     ParallelCoordsView #grad-bar { height: 1; display: none; padding: 0 1; }
@@ -312,15 +316,15 @@ class ParallelCoordsView(HiresMixin, _CrossPlotBase):
         super().__init__(spec, index, full_screen=full_screen)
         self._init_hires()
         self.data: ParallelCoordsData | None = None
-        self._last_hdr_width = 0
+        self._last_hdr_size: tuple[int, int] = (0, 0)
         self._hdr_refresh_queued = False
 
     def compose(self) -> ComposeResult:
-        with Horizontal(id="pc-body"):
-            with Vertical(id="pc-left"):
-                yield Static("", id="axis-hdr")
+        with Vertical(id="pc-body"):
+            yield Static("", id="axis-hdr")
+            with Horizontal(id="pc-plot-row"):
                 yield CachedPlotextPlot(id="plot")
-            yield Static("", id="right-cbar")
+                yield Static("", id="right-cbar")
         with Vertical(id="hires-area"):
             yield ZoomableImage(interactive=False, id="hires-img")
         yield Static("", id="grad-bar")
@@ -375,10 +379,11 @@ class ParallelCoordsView(HiresMixin, _CrossPlotBase):
         plot = self._child("#plot", CachedPlotextPlot)
         if hdr is None or plot is None:
             return
-        self._last_hdr_width = plot.size.width
+        self._last_hdr_size = (plot.size.width, plot.size.height)
         width = max(plot.size.width or self.content_size.width or 80, 20)
+        height = plot.size.height or max(6, PARALLEL_HEIGHT - 7)
         n = len(self.data.axes)
-        cols = _axis_cols_from_plot(plot, n, width)
+        cols = _axis_cols_from_plot(plot, n, width, height)
         labels = [f"{a.label}*" if a.is_log else a.label for a in self.data.axes]
         lines = stagger_headers(labels, cols, width)
         # Add a dim max-value row right above the vertical axes.
@@ -399,6 +404,10 @@ class ParallelCoordsView(HiresMixin, _CrossPlotBase):
             text.append("\n")
         text.append("".join(max_row), style="dim")
         hdr.update(text)
+        right_cbar = self._child("#right-cbar", Static)
+        if right_cbar is not None:
+            cbar_h = max(6, height - 3)
+            right_cbar.update(render_vertical_colorbar(self.data.higher_is_better, height=cbar_h, dark=is_dark(self)))
 
     def on_resize(self) -> None:
         if self.data is None or not self._is_live():
@@ -408,8 +417,8 @@ class ParallelCoordsView(HiresMixin, _CrossPlotBase):
         plot = self._child("#plot", CachedPlotextPlot)
         if plot is None:
             return
-        width = plot.size.width
-        if width and width != self._last_hdr_width:
+        cur_size = (plot.size.width, plot.size.height)
+        if cur_size[0] and cur_size != self._last_hdr_size:
             self._update_header()
 
     def show(self, snapshots: Sequence[RunSnapshot]) -> None:
@@ -437,7 +446,7 @@ class ParallelCoordsView(HiresMixin, _CrossPlotBase):
             self._set_unavailable_widgets("No runs have a finite value for the score axis.")
             return
         note = self._child("#note", Static)
-        pc_body = self._child("#pc-body", Horizontal)
+        pc_body = self._child("#pc-body", Vertical)
         hdr = self._child("#axis-hdr", Static)
         plot = self._child("#plot", CachedPlotextPlot)
         right_cbar = self._child("#right-cbar", Static)
@@ -510,10 +519,10 @@ class ParallelCoordsView(HiresMixin, _CrossPlotBase):
         plot._invalidate_plot()
         plot.refresh()
 
-        cbar_h = max(8, (plot.size.height or (PARALLEL_HEIGHT - 6)) - 2)
+        cbar_h = max(6, (plot.size.height or (PARALLEL_HEIGHT - 7)) - 3)
         right_cbar.display = True
         right_cbar.update(render_vertical_colorbar(data.higher_is_better, height=cbar_h, dark=dark))
-        self._last_hdr_width = 0
+        self._last_hdr_size = (0, 0)
         if not self._hdr_refresh_queued:
             self._hdr_refresh_queued = True
             self.call_after_refresh(self._update_header)

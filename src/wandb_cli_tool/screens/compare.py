@@ -186,7 +186,7 @@ class CompareScreen(ChartEditing, Screen):
     #tabs { height: 1fr; }
     CompareScreen TabPane { height: 1fr; padding: 0; }
     #overview, #metrics, #config-table { height: 1fr; }
-    #panels { width: 30; border: round $primary; }
+    #panels { width: 30; height: 1fr; border: round $primary; }
     #panels:focus { border: round $accent; }
     #charts { width: 1fr; }
     """
@@ -248,6 +248,7 @@ class CompareScreen(ChartEditing, Screen):
             legend.append("■ ", style=color)
             legend.append(label)
         self.query_one("#legend", Static).update(legend)
+        self.query_one("#panels", OptionList).border_title = plain_title("Panels")
         self._load_higher()
         self.pins = Pins(self.app.preferences, project_key(self.entity, self.project))
         self.pinned = {"metrics": self.pins.get("metrics"), "config": self.pins.get("config")}

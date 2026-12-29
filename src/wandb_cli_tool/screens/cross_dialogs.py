@@ -101,7 +101,7 @@ class ParallelCoordsDialog(CancellableDialog):
         ("ctrl+l", "toggle_log", "Toggle log scale"),
     ]
     DEFAULT_CSS = """
-    ParallelCoordsDialog > Vertical { width: 106; max-width: 96%; height: auto; max-height: 96%; border: round $accent; padding: 0 2; background: $surface; }
+    ParallelCoordsDialog > Vertical { width: 106; max-width: 96%; height: auto; max-height: 96%; border: round $accent; padding: 1 2 1 2; background: $surface; }
     ParallelCoordsDialog #fields { height: auto; max-height: 76vh; }
     ParallelCoordsDialog #fields Horizontal { height: auto; margin-top: 0; }
     ParallelCoordsDialog #buttons { height: auto; margin-top: 1; }
@@ -197,8 +197,6 @@ class ParallelCoordsDialog(CancellableDialog):
             order.highlighted = min(highlight, len(chosen) - 1) if highlight is not None else len(chosen) - 1
 
     def on_metric_picker_changed(self, event: MetricPicker.Changed) -> None:
-        if event.control.id != "picker":
-            return
         self._error("")
         cursor, self._cursor = self._cursor, None
         self._refresh_order(cursor)
@@ -255,7 +253,7 @@ class ScatterDialog(CancellableDialog):
     """Add or edit a Scatter plot with optional regression line, Pareto envelope, and coloring."""
 
     DEFAULT_CSS = """
-    ScatterDialog > Vertical { width: 108; max-width: 96%; height: auto; max-height: 96%; border: round $accent; padding: 0 2; background: $surface; }
+    ScatterDialog > Vertical { width: 108; max-width: 96%; height: auto; max-height: 96%; border: round $accent; padding: 1 2 1 2; background: $surface; }
     ScatterDialog #fields { height: auto; max-height: 76vh; }
     ScatterDialog #fields Horizontal { height: auto; margin-top: 0; }
     ScatterDialog #buttons { height: auto; margin-top: 1; }
@@ -354,6 +352,7 @@ class ScatterDialog(CancellableDialog):
                             id="color-picker",
                         )
                     with Vertical(classes="opt-col"):
+                        yield Label(" ", id="higher-spacer")
                         yield Checkbox("Higher is better", self._higher, id="higher")
                 with Horizontal(id="opts-row"):
                     with Vertical(classes="opt-col"):
@@ -392,6 +391,7 @@ class ScatterDialog(CancellableDialog):
         self.query_one("#color-row").display = show
         self.query_one("#color-by-label").display = show
         self.query_one("#color-picker").display = show
+        self.query_one("#higher-spacer").display = show
         self.query_one("#higher").display = show
 
     def on_select_changed(self, event: Select.Changed) -> None:
@@ -450,12 +450,13 @@ class PCADialog(CancellableDialog):
     """Add or edit a 2D PCA plot over checked parameters, colored by an objective metric."""
 
     DEFAULT_CSS = """
-    PCADialog > Vertical { width: 106; max-width: 96%; height: auto; max-height: 96%; border: round $accent; padding: 0 2; background: $surface; }
+    PCADialog > Vertical { width: 106; max-width: 96%; height: auto; max-height: 96%; border: round $accent; padding: 1 2 1 2; background: $surface; }
     PCADialog #fields { height: auto; max-height: 76vh; }
     PCADialog #fields Horizontal { height: auto; margin-top: 0; }
     PCADialog #buttons { height: auto; margin-top: 1; }
     PCADialog .opt-col { width: 1fr; height: auto; margin-right: 1; }
-    PCADialog .opt-wide { width: 2fr; height: auto; margin-right: 1; }
+    PCADialog .opt-wide { width: 3fr; height: auto; margin-right: 1; }
+    PCADialog .opt-narrow { width: 1fr; height: auto; }
     PCADialog #check-row Checkbox { width: auto; margin-right: 2; }
     PCADialog Input { margin-bottom: 0; }
     PCADialog #pca-error { color: $error; }
@@ -492,7 +493,7 @@ class PCADialog(CancellableDialog):
         box.border_title = plain_title(heading)
         with box:
             with VerticalScroll(id="fields"):
-                yield Label("Parameters (tick at least 2):")
+                yield Label("Parameters (tick at least 2):", id="params-label")
                 yield MetricPicker(self._options, limit=MAX_CROSS_AXES, initial=self._initial_params, id="picker")
                 with Horizontal(id="obj-row"):
                     with Vertical(classes="opt-wide"):
@@ -503,7 +504,7 @@ class PCADialog(CancellableDialog):
                             prefix="obj",
                             id="obj-picker",
                         )
-                    with Vertical(classes="opt-col"):
+                    with Vertical(classes="opt-narrow"):
                         yield Label("Font size:")
                         yield Input(font_text, placeholder=f"{DEFAULT_FONT_SIZE:g}", id="font-size")
                 with Horizontal(id="label-row"):
@@ -524,7 +525,23 @@ class PCADialog(CancellableDialog):
                 yield Button("Cancel", id="cancel")
 
     def on_mount(self) -> None:
+        self._update_params_label()
         self.query_one("#filter", Input).focus()
+
+    def _update_params_label(self) -> None:
+        chosen = self.query_one("#picker", MetricPicker).chosen
+        lbl = self.query_one("#params-label", Label)
+        if not chosen:
+            lbl.update("Parameters (tick at least 2):")
+            return
+        names = ", ".join(field_name(f) for _, f in chosen)
+        if len(names) > 56:
+            names = names[:55] + "…"
+        lbl.update(plain(f"Parameters ({len(chosen)} selected: {names}):"))
+
+    def on_metric_picker_changed(self, event: MetricPicker.Changed) -> None:
+        self._error("")
+        self._update_params_label()
 
     def _error(self, text: str) -> None:
         self.query_one("#pca-error", Static).update(plain(text))

@@ -337,3 +337,36 @@ def test_render_pca_pil_and_font_size_scaling():
             640, 360, color_label="obj", dark=dark,
         )
         assert isinstance(img, Image.Image) and img.mode == "RGB" and img.size == (640, 360)
+
+
+def test_hires_font_renders_superscript_and_uncropped_descenders():
+    from wandb_cli_tool.parallel_hires import _load_font, _render_text_rgba
+
+    font = _load_font(28)
+    # _render_text_rgba pads around the exact textbbox so descenders like 'y' and 'g' never clip.
+    img = _render_text_rgba("accuracy (R²)", font, (255, 255, 255, 255), pad=8)
+    assert img.mode == "RGBA" and img.width > 40 and img.height > 20
+    # Top/bottom/left/right 1px outer borders remain fully transparent (no glyph clipped against edge).
+    alpha = img.getchannel("A")
+    w, h = img.size
+    for x in range(w):
+        assert alpha.getpixel((x, 0)) == 0
+        assert alpha.getpixel((x, h - 1)) == 0
+    for y in range(h):
+        assert alpha.getpixel((0, y)) == 0
+        assert alpha.getpixel((w - 1, y)) == 0
+
+
+def test_sixelimage_import_safe_with_non_tty_stdin():
+    import subprocess, sys
+
+    code = "import wandb_cli_tool.screens.sixelimage as s; print('OK', s.BEST_IMAGE.__name__)"
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        input="",
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "OK " in proc.stdout

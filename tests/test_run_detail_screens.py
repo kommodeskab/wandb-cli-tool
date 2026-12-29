@@ -884,3 +884,97 @@ async def test_the_render_mode_key_shows_the_mode_in_use(make_app):
         await pilot.press("m")
         await settle(pilot, 6)
         assert "m Render mode: half-cell" in screen_text(app)
+
+
+async def test_run_overview_shows_summary_metrics_and_steps_between_runs(make_app):
+    app = make()
+    async with app.run_test(size=SIZE) as pilot:
+        await to_run(pilot, 0)  # run-1
+        assert app.screen.ref.id == "id1"
+        assert "1/3" in app.screen.sub_title
+        summary = app.screen.query_one("#summary-metrics", Static)
+        assert summary.display is True
+        text = screen_text(app)
+        assert "Summary metrics (4)" in text
+        assert "val/loss" in text and "0.4" in text
+
+        # Step forward to run-2 while keeping active tab (Charts).
+        await pilot.press("3")
+        await settle(pilot, 5)
+        await pilot.press("down")  # trainer panel
+        await settle(pilot, 4)
+        assert app.screen.charts_pane.panels[app.screen.charts_pane.selected].name == "trainer"
+        await pilot.press("right_square_bracket")
+        await settle(pilot, 6)
+        assert isinstance(app.screen, RunScreen)
+        assert app.screen.ref.id == "id2"
+        assert "2/3" in app.screen.sub_title
+        assert app.screen.active_tab == "charts"
+        assert app.screen.charts_pane.panels[app.screen.charts_pane.selected].name == "trainer"
+
+        # Step back to run-1.
+        await pilot.press("left_square_bracket")
+        await settle(pilot, 6)
+        assert app.screen.ref.id == "id1"
+        assert "1/3" in app.screen.sub_title
+        assert app.screen.check_action("step_run", (-1,)) is False
+        assert app.screen.check_action("step_run", (1,)) is True
+
+        # Escape still returns straight to RunsScreen (switch_screen replaced RunScreen).
+        await pilot.press("escape")
+        await settle(pilot, 4)
+        assert isinstance(app.screen, RunsScreen)
+
+
+async def test_run_overview_open_sweep_shortcut():
+    from wandb_cli_tool.api import RunInfo, SweepInfo
+
+    class WithSweep(FakeClient):
+        RUNS = {
+            ("me", "alpha"): [
+                RunInfo("id1", "run-1", "finished", "2024-05-01T12:00:00", "2024-05-01T10:30:00", sweep_id="sw9"),
+            ]
+        }
+        SWEEPS = {
+            ("me", "alpha"): [
+                SweepInfo("sw9", "my-sweep", "FINISHED", "bayes", "loss", "minimize", run_count=1),
+            ]
+        }
+
+        def run_details(self, ref):
+            return self.RUNS[("me", "alpha")][0]
+
+    config.save(Credentials("k", "me"))
+    app = WandbCliApp(client_factory=WithSweep, audio_player=FakePlayer())
+    async with app.run_test(size=SIZE) as pilot:
+        await to_run(pilot, 0)
+        assert app.screen.check_action("open_sweep", ()) is True
+        assert "sw9" in screen_text(app)
+        await pilot.press("x")
+        await settle(pilot, 6)
+        from wandb_cli_tool.screens.sweep import SweepScreen
+
+        assert isinstance(app.screen, SweepScreen)
+        assert app.screen.sweep_id == "sw9"
+
+
+async def test_run_step_yields_to_multi_image_sub_navigation(make_app):
+    from wandb_cli_tool.screens.chart_widgets import ImageChartView
+
+    app = make()
+    async with app.run_test(size=SIZE) as pilot:
+        await to_run(pilot, 0)
+        await pilot.press("3")
+        await settle(pilot, 5)
+        # Navigate to Images panel -> grid (3 sub-images).
+        panels = app.screen.query_one("#panels", OptionList)
+        panels.highlighted = next(
+            i for i in range(panels.option_count) if str(panels.get_option_at_index(i).prompt).startswith("Images")
+        )
+        await settle(pilot, 6)
+        img = app.screen.query(ImageChartView).first()
+        img.focus()
+        await settle(pilot, 2)
+        assert img.check_action("sub", (1,)) is True
+        assert app.screen.check_action("step_run", (1,)) is False
+        assert app.screen.check_action("step_run", (-1,)) is False

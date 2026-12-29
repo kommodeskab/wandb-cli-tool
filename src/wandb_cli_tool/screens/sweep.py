@@ -12,9 +12,10 @@ from rich.text import Text
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import VerticalScroll
+from textual.containers import Vertical, VerticalScroll
 from textual.screen import Screen
-from textual.widgets import DataTable, Header, Input, Static, TabbedContent, TabPane, Tree
+from textual.widgets import DataTable, Header, Input, Label, OptionList, Static, TabbedContent, TabPane, Tree
+from textual.widgets.option_list import Option
 
 from ..api.models import RunInfo, RunRef, RunSnapshot, SweepInfo
 from ..compare import MAX_RUNS
@@ -29,7 +30,7 @@ from .chart_editing import EDIT_ACTIONS
 from .compare import CompareScreen
 from .config import populate as populate_config_tree
 from .cross_plots import CrossRunPlotsPane
-from .dialogs import ConfirmDialog, DeleteRunsDialog, GroupDialog, NoteDialog, RunActionsDialog, TagsDialog
+from .dialogs import CancellableDialog, ConfirmDialog, DeleteRunsDialog, GroupDialog, NoteDialog, RunActionsDialog, TagsDialog
 from .filterinput import FilterInput
 from .keybar import KeyBar
 from .run import RunScreen
@@ -39,6 +40,13 @@ if TYPE_CHECKING:
     from ..app import WandbCliApp
 
 WATCH_SECONDS = 30
+SWEEP_STATE_STYLES = {
+    "RUNNING": "bold green",
+    "PAUSED": "yellow",
+    "FINISHED": "",
+    "CANCELED": "red",
+    "PENDING": "cyan",
+}
 SWEEP_RUN_COLUMNS = ("Run", "Status", "Objective", "Started", "Run time", "Group", "Tags", "Note", "ID")
 HEADER_TO_KEY = {
     "Run": "name",
@@ -51,6 +59,61 @@ HEADER_TO_KEY = {
     "Note": "note",
     "ID": "id",
 }
+_SWEEP_SORT_OPTIONS = (
+    ("objective", "Objective"),
+    ("started", "Started"),
+    ("runtime", "Run time"),
+    ("status", "Status"),
+    ("name", "Run"),
+    ("group", "Group"),
+    ("tags", "Tags"),
+    ("note", "Note"),
+    ("id", "ID"),
+)
+
+
+class SweepSortDialog(CancellableDialog):
+    """Pick what to sort the sweep's runs by. Picking the current column reverses it."""
+
+    DEFAULT_CSS = """
+    SweepSortDialog > Vertical { width: 52; height: auto; border: round $accent; padding: 1 2; background: $surface; }
+    SweepSortDialog OptionList { height: auto; margin-top: 1; }
+    """
+
+    def __init__(self, current_col: str, descending: bool, has_objective: bool) -> None:
+        super().__init__()
+        self.current_col = current_col
+        self.descending = descending
+        self.options = [
+            (col, label) for col, label in _SWEEP_SORT_OPTIONS if has_objective or col != "objective"
+        ]
+
+    def compose(self) -> ComposeResult:
+        def item_label(col: str, name: str) -> Text:
+            arrow = ("  ↓" if self.descending else "  ↑") if col == self.current_col else ""
+            return Text(name + arrow, style="bold" if arrow else "")
+
+        with Vertical():
+            yield Label("Sort sweep runs by")
+            yield OptionList(*[Option(item_label(c, n), id=c) for c, n in self.options], id="sort-columns")
+
+    def on_mount(self) -> None:
+        options = self.query_one("#sort-columns", OptionList)
+        options.focus()
+        cols = [c for c, _ in self.options]
+        if self.current_col in cols:
+            options.highlighted = cols.index(self.current_col)
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        self.dismiss(str(event.option.id))
+
+    def _submit(self) -> None:
+        options = self.query_one("#sort-columns", OptionList)
+        if options.highlighted is not None and 0 <= options.highlighted < len(self.options):
+            self.dismiss(self.options[options.highlighted][0])
+        else:
+            self.dismiss(None)
 
 
 class SweepScreen(Screen):
@@ -63,6 +126,8 @@ class SweepScreen(Screen):
         Binding("3", "tab('overview')", "Overview"),
         Binding("slash", "filter", "Filter"),
         Binding("r", "reload", "Refresh"),
+        Binding("s", "sort", "Sort"),
+        Binding("b", "open_best_run", "Best run"),
         Binding("space", "toggle_select", "Select run"),
         Binding("ctrl+a", "select_shown", "Select all shown", key_display="Ctrl+A"),
         Binding("c", "compare", "Compare selected"),
@@ -186,8 +251,10 @@ class SweepScreen(Screen):
             return state == "PAUSED"
         if action == "cancel_sweep":
             return state in ("RUNNING", "PAUSED", "PENDING")
-        if action in ("toggle_select", "select_shown", "toggle_full_names", "filter"):
+        if action in ("toggle_select", "select_shown", "toggle_full_names", "filter", "sort"):
             return tab == "runs"
+        if action == "open_best_run":
+            return tab in ("runs", "overview") and self._best_id is not None and self._best_id in self._by_id
         if action == "compare":
             return tab == "runs" and len(self.selected) >= 2
         if action == "clear_selection":
@@ -370,7 +437,10 @@ class SweepScreen(Screen):
             arrow = f" {'↓' if self._sort_desc else '↑'}" if col_id == self._sort_col else ""
             if label in [str(k.value) for k in table.columns]:
                 col_key = next(k for k in table.columns if str(k.value) == label)
-                table.columns[col_key].label = plain(label + arrow)
+                hdr_label = plain(label + arrow)
+                table.columns[col_key].label = hdr_label
+                table.columns[col_key].content_width = max(table.columns[col_key].content_width, hdr_label.cell_len)
+        table.refresh(layout=True)
         for snap in self._sorted_snaps(self._visible_snaps()):
             r = snap.info
             shown_name: Any = r.name if self.full_names else truncate_middle(r.name, MAX_RUN_NAME_CHARS)
@@ -440,6 +510,38 @@ class SweepScreen(Screen):
                 self._sort_desc = col in ("started", "runtime")
         self._render_runs()
 
+    def _siblings(self) -> list[tuple[RunRef, str]]:
+        return [
+            (RunRef(self.entity, self.project, s.info.id, s.info.version), s.info.name)
+            for s in self._sorted_snaps(self._visible_snaps())
+        ]
+
+    def _open_run_snap(self, snap: RunSnapshot) -> None:
+        ref = RunRef(self.entity, self.project, snap.info.id, snap.info.version)
+        groups, tags = self._known_groups_and_tags()
+        self.app.push_screen(RunScreen(ref, snap.info.name, groups, tags, siblings=self._siblings()))
+
+    def action_sort(self) -> None:
+        has_obj = bool(self.sweep_info and self.sweep_info.metric_name)
+        self.app.push_screen(SweepSortDialog(self._sort_col, self._sort_desc, has_obj), self._on_sort)
+
+    def _on_sort(self, col: str | None) -> None:
+        if col is None:
+            return
+        if col == self._sort_col:
+            self._sort_desc = not self._sort_desc
+        else:
+            self._sort_col = col
+            if col == "objective":
+                self._sort_desc = bool(self.sweep_info and self.sweep_info.higher_is_better)
+            else:
+                self._sort_desc = col in ("started", "runtime")
+        self._render_runs()
+
+    def action_open_best_run(self) -> None:
+        if self._best_id and self._best_id in self._by_id:
+            self._open_run_snap(self._by_id[self._best_id])
+
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         if event.data_table.id != "sweep-runs":
             return
@@ -447,9 +549,7 @@ class SweepScreen(Screen):
         run_id = str(event.row_key.value)
         snap = self._by_id.get(run_id)
         if snap is not None:
-            ref = RunRef(self.entity, self.project, run_id, snap.info.version)
-            groups, tags = self._known_groups_and_tags()
-            self.app.push_screen(RunScreen(ref, snap.info.name, groups, tags))
+            self._open_run_snap(snap)
 
     def _cursor_run_id(self) -> str | None:
         table = self.query_one("#sweep-runs", DataTable)
@@ -478,23 +578,45 @@ class SweepScreen(Screen):
             return
         counts = Counter(s.info.state or "unknown" for s in self.snapshots)
         breakdown = ", ".join(f"{n} {st}" for st, n in sorted(counts.items()))
-        run_summary = f"{len(self.snapshots)}"
-        if info.expected_run_count is not None:
-            run_summary += f" / {info.expected_run_count}"
-        if breakdown:
-            run_summary += f" ({breakdown})"
-        best_text = f"{best[0].name} ({best[0].id}) = {best[1]:.6g}" if best else "—"
+        state_upper = (info.state or "").upper()
+        status_cell = (
+            Text(
+                ("● " if state_upper == "RUNNING" else "") + state_upper.lower(),
+                style=SWEEP_STATE_STYLES.get(state_upper, ""),
+            )
+            if state_upper
+            else Text("—", style="dim")
+        )
+        if info.expected_run_count and info.expected_run_count > 0:
+            bar_w = 16
+            frac = min(1.0, len(self.snapshots) / info.expected_run_count)
+            filled = round(bar_w * frac)
+            pct = round(frac * 100)
+            runs_cell = Text()
+            runs_cell.append(f"{len(self.snapshots)} / {info.expected_run_count}  ")
+            runs_cell.append("━" * filled, style="bold green")
+            runs_cell.append("─" * (bar_w - filled), style="dim")
+            runs_cell.append(f" {pct}%")
+            if breakdown:
+                runs_cell.append(f"  ({breakdown})", style="dim")
+        else:
+            run_text = f"{len(self.snapshots)}" + (f" ({breakdown})" if breakdown else "")
+            runs_cell = Text(run_text)
+        if best:
+            best_cell = Text.assemble(f"{best[0].name} ({best[0].id}) = ", (f"{best[1]:.6g}", "bold green"))
+        else:
+            best_cell = Text("—", style="dim")
         goal_arrow = "↑ maximize" if info.higher_is_better else "↓ minimize"
         grid = Table.grid(padding=(0, 2))
         grid.add_column()
         grid.add_column(overflow="fold")
-        rows = [
-            ("Status", info.state or "—"),
+        rows: list[tuple[str, Text | str]] = [
+            ("Status", status_cell),
             ("Method", info.method or "—"),
             ("Objective", info.metric_name or "—"),
             ("Goal", goal_arrow),
-            ("Best run", best_text),
-            ("Runs", run_summary),
+            ("Best run", best_cell),
+            ("Runs", runs_cell),
             ("Created", fmt_time(info.created_at)),
             ("Updated", fmt_time(info.updated_at)),
             ("ID", info.id),
@@ -502,7 +624,7 @@ class SweepScreen(Screen):
         if info.description:
             rows.append(("Description", info.description))
         for label, value in rows:
-            grid.add_row(Text(label, style="dim"), Text(value))
+            grid.add_row(Text(label, style="dim"), value if isinstance(value, Text) else Text(value))
         self.query_one("#sweep-facts", Static).update(grid)
 
         tree = self.query_one("#sweep-config", Tree)
