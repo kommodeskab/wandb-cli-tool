@@ -256,7 +256,7 @@ async def test_rename_prefills_the_current_name_and_saves_the_new_one(make_app):
         assert isinstance(app.screen, RunsScreen)
         table = app.screen.query_one("#items", DataTable)
         assert str(table.get_row_at(0)[0]) == "run-1 final"
-        assert str(table.get_row_at(0)[-1]) == "id1"  # the id is untouched
+        assert str(table.get_row_at(0)[7]) == "id1"  # the id is untouched
 
 
 async def test_rename_unchanged_empty_cancelled_and_failed_do_not_change_anything(make_app):

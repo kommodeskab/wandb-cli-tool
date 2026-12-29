@@ -22,8 +22,14 @@ WALL_TIME = "_timestamp"
 AXIS_LABELS = {STEP: "Step", RUNTIME: "Runtime (s)", WALL_TIME: "Wall time"}
 
 PLOT, BAR, TABLE, IMAGE, AUDIO = "plot", "bar", "table", "image", "audio"
-KINDS = (PLOT, BAR, TABLE, IMAGE, AUDIO)
+PARALLEL, SCATTER, PCA = "parallel", "scatter", "pca"
+SINGLE_RUN_KINDS = (PLOT, BAR, TABLE, IMAGE, AUDIO)
+CROSS_KINDS = (PARALLEL, SCATTER, PCA)
+KINDS = (*SINGLE_RUN_KINDS, *CROSS_KINDS)
 MAX_BAR_VALUES = 40
+MAX_CROSS_AXES = 30
+PARETO_MODES = ("off", "max", "min")
+COLOR_MODES = ("single", "run", "metric")
 
 
 def short_name(name: str, system: bool = False) -> str:
@@ -39,6 +45,25 @@ def display_names(names: tuple[str, ...] | list[str], system: bool = False) -> l
 
 
 MAX_SMOOTHING = 0.99
+DEFAULT_FONT_SIZE = 14.0
+MIN_FONT_SIZE = 6.0
+MAX_FONT_SIZE = 36.0
+
+
+def parse_font_size(text: str) -> float | None | str:
+    """Parse an optional font size from user input. Blank = automatic default."""
+    text = text.strip()
+    if not text:
+        return None
+    try:
+        value = float(text)
+    except ValueError:
+        return "Font size must be a number (or empty)."
+    if not math.isfinite(value):
+        return "Font size must be a finite number."
+    if not MIN_FONT_SIZE <= value <= MAX_FONT_SIZE:
+        return f"Font size must be between {MIN_FONT_SIZE:g} and {MAX_FONT_SIZE:g}."
+    return value
 
 
 @dataclass(frozen=True)
@@ -53,6 +78,9 @@ class ChartOptions:
     xmin: float | None = None  # fixed x-range ends (None: automatic); plots only
     xmax: float | None = None
     grid: bool = False  # grid lines behind the data; plots only
+    xlabel: str = ""  # optional custom x-axis label
+    ylabel: str = ""  # optional custom y-axis label
+    font_size: float | None = None  # optional high-res font size (default None -> DEFAULT_FONT_SIZE)
 
     @property
     def is_default(self) -> bool:
@@ -80,13 +108,22 @@ class ChartOptions:
             parts.append("log " + " & ".join(a for a, on in (("x", self.logx), ("y", self.logy)) if on))
         if self.grid:
             parts.append("grid")
+        if self.font_size is not None:
+            parts.append(f"font {self.font_size:g}")
         return ", ".join(parts)
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "ymin": self.ymin, "ymax": self.ymax, "smooth": self.smooth, "logy": self.logy, "logx": self.logx,
             "xmin": self.xmin, "xmax": self.xmax, "grid": self.grid,
         }
+        if self.xlabel:
+            out["xlabel"] = self.xlabel
+        if self.ylabel:
+            out["ylabel"] = self.ylabel
+        if self.font_size is not None:
+            out["font_size"] = self.font_size
+        return out
 
     @staticmethod
     def from_json(data: Any) -> "ChartOptions":
@@ -99,10 +136,15 @@ class ChartOptions:
             return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
 
         smooth = number("smooth") or 0.0
+        raw_fs = number("font_size")
+        font_size = min(max(raw_fs, MIN_FONT_SIZE), MAX_FONT_SIZE) if raw_fs is not None else None
+        xlabel = data.get("xlabel").strip() if isinstance(data.get("xlabel"), str) else ""
+        ylabel = data.get("ylabel").strip() if isinstance(data.get("ylabel"), str) else ""
         out = ChartOptions(
             number("ymin"), number("ymax"), min(max(smooth, 0.0), MAX_SMOOTHING),
             data.get("logy") is True, data.get("logx") is True,
             number("xmin"), number("xmax"), data.get("grid") is True,
+            xlabel, ylabel, font_size,
         )
         if out.ymin is not None and out.ymax is not None and out.ymin >= out.ymax:
             out = replace(out, ymin=None, ymax=None)
@@ -114,6 +156,7 @@ class ChartOptions:
 def parse_options(
     ymin: str, ymax: str, smooth: str, logy: bool, logx: bool,
     xmin: str = "", xmax: str = "", grid: bool = False,
+    *, xlabel: str = "", ylabel: str = "", font_size: str = "",
 ) -> ChartOptions | str:
     """Options from what the user typed, or a message saying what is wrong. Blank = off/automatic."""
 
@@ -129,7 +172,8 @@ def parse_options(
 
     lo, hi, weight = number(ymin, "Y min"), number(ymax, "Y max"), number(smooth, "Smoothing")
     xlo, xhi = number(xmin, "X min"), number(xmax, "X max")
-    for v in (lo, hi, weight, xlo, xhi):
+    fs = parse_font_size(font_size)
+    for v in (lo, hi, weight, xlo, xhi, fs):
         if isinstance(v, str):
             return v
     if lo is not None and hi is not None and lo >= hi:
@@ -138,7 +182,10 @@ def parse_options(
         return "X min must be smaller than X max."
     if weight is not None and not 0 <= weight <= MAX_SMOOTHING:
         return f"Smoothing must be between 0 (off) and {MAX_SMOOTHING}."
-    return ChartOptions(lo, hi, weight or 0.0, logy, logx, xlo, xhi, grid)  # type: ignore[arg-type]
+    return ChartOptions(
+        lo, hi, weight or 0.0, logy, logx, xlo, xhi, grid,  # type: ignore[arg-type]
+        xlabel.strip(), ylabel.strip(), fs,  # type: ignore[arg-type]
+    )
 
 
 @dataclass(frozen=True)
@@ -155,12 +202,21 @@ class ChartSpec:
     `opts` (plots only) are the y-range, smoothing and log axes."""
 
     y: str
-    x: str = STEP  # plots only
+    x: str = STEP  # plots only (or scatter x-field)
     system: bool = False  # plots only: the series come from the system-metrics stream
     kind: str = PLOT
     more: tuple[str, ...] = ()
-    opts: ChartOptions = ChartOptions()  # plots only
+    opts: ChartOptions = ChartOptions()  # plots/scatter/pca
     as_plot: bool = False  # bars only: draw the latest values as a line over the metric names instead of bars
+    # Cross-run chart options (kept optional so LAYOUT_VERSION stays 2 and old files load).
+    higher_is_better: bool = False
+    log_axes: tuple[str, ...] = ()
+    color_mode: str = "single"
+    color_by: str = ""
+    regression: bool = False
+    pareto: str = "off"
+    standardize: bool = True
+    hires: bool = False  # line, scatter, PCA, and parallel coords: Pillow/ZoomableImage high-res rendering
 
     @property
     def series(self) -> tuple[str, ...]:
@@ -174,8 +230,21 @@ class ChartSpec:
             return f"Images: {self.y}"
         if self.kind == AUDIO:
             return f"Audio: {self.y}"
+        if self.kind == PARALLEL:
+            return f"Parallel: {_bare_field(self.y)}"
+        if self.kind == SCATTER:
+            return f"Scatter: {_bare_field(self.y)} vs {_bare_field(self.x)}"
+        if self.kind == PCA:
+            return f"PCA: {_bare_field(self.y)} ({len(self.more)} params)"
         names = ", ".join(display_names(self.series, self.system and self.kind == PLOT))
         return f"Bar: {names}" if self.kind == BAR else names
+
+
+def _bare_field(field: str) -> str:
+    for prefix in ("param:", "metric:", "run:"):
+        if field.startswith(prefix):
+            return field[len(prefix):]
+    return field
 
 
 @dataclass
@@ -244,17 +313,36 @@ MAX_PANELS, MAX_CHARTS = 200, 1000  # sanity limits when reading a file
 
 def chart_key(spec: ChartSpec) -> str:
     """Identifies a generated chart inside its panel."""
+    if spec.kind == SCATTER:
+        return f"{SCATTER}:{spec.x}->{spec.y}"
     if spec.kind != PLOT:
         return f"{spec.kind}:{spec.y}"
     return f"{int(spec.system)}:{spec.y}"
 
 
 def _spec_to_json(c: ChartSpec) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
         "y": c.y, "x": c.x, "system": c.system, "kind": c.kind, "more": list(c.more),
         **({} if c.opts.is_default else {"opts": c.opts.to_json()}),
         **({"as_plot": True} if c.as_plot else {}),
     }
+    if c.higher_is_better:
+        out["higher_is_better"] = True
+    if c.log_axes:
+        out["log_axes"] = list(c.log_axes)
+    if c.color_mode != "single":
+        out["color_mode"] = c.color_mode
+    if c.color_by:
+        out["color_by"] = c.color_by
+    if c.regression:
+        out["regression"] = True
+    if c.pareto != "off":
+        out["pareto"] = c.pareto
+    if not c.standardize:
+        out["standardize"] = False
+    if c.hires:
+        out["hires"] = True
+    return out
 
 
 def _spec_from_json(c: Any) -> ChartSpec | None:
@@ -266,11 +354,31 @@ def _spec_from_json(c: Any) -> ChartSpec | None:
     kind, more = c.get("kind", PLOT), c.get("more", [])
     if kind not in KINDS or not (isinstance(more, list) and all(isinstance(m, str) for m in more)):
         return None
-    limit = {PLOT: MAX_SERIES, BAR: MAX_BAR_VALUES, TABLE: 1, IMAGE: 1, AUDIO: 1}[kind]
+    limit = {
+        PLOT: MAX_SERIES, BAR: MAX_BAR_VALUES, TABLE: 1, IMAGE: 1, AUDIO: 1,
+        PARALLEL: MAX_CROSS_AXES, SCATTER: 1, PCA: MAX_CROSS_AXES,
+    }[kind]
     if 1 + len(more) > limit:
         return None
     as_plot = c.get("as_plot", False) is True and kind == BAR
-    return ChartSpec(c["y"], c["x"], c["system"], kind, tuple(more), ChartOptions.from_json(c.get("opts")), as_plot)
+    higher = c.get("higher_is_better", False) is True
+    raw_logs = c.get("log_axes", [])
+    log_axes = tuple(a for a in raw_logs if isinstance(a, str)) if isinstance(raw_logs, list) else ()
+    color_mode = c.get("color_mode", "single")
+    if color_mode not in COLOR_MODES:
+        color_mode = "single"
+    color_by = c.get("color_by", "") if isinstance(c.get("color_by"), str) else ""
+    regression = c.get("regression", False) is True
+    pareto = c.get("pareto", "off")
+    if pareto not in PARETO_MODES:
+        pareto = "off"
+    standardize = c.get("standardize", True) is not False
+    hires = c.get("hires", False) is True
+    return ChartSpec(
+        c["y"], c["x"], c["system"], kind, tuple(more), ChartOptions.from_json(c.get("opts")), as_plot,
+        higher_is_better=higher, log_axes=log_axes, color_mode=color_mode, color_by=color_by,
+        regression=regression, pareto=pareto, standardize=standardize, hires=hires,
+    )
 
 
 @dataclass
@@ -530,8 +638,14 @@ class ChartLayout:
         if entry_id.startswith("g:"):
             key = entry_id[2:]
             original = next(c for c in self._default_by_name[name].charts if chart_key(c) == key)
-            same_shape = (spec.y, spec.more, spec.system, spec.kind, spec.as_plot) == (
-                original.y, original.more, original.system, original.kind, original.as_plot
+            same_shape = (
+                spec.y, spec.more, spec.system, spec.kind, spec.as_plot,
+                spec.higher_is_better, spec.log_axes, spec.color_mode, spec.color_by,
+                spec.regression, spec.pareto, spec.standardize, spec.hires,
+            ) == (
+                original.y, original.more, original.system, original.kind, original.as_plot,
+                original.higher_is_better, original.log_axes, original.color_mode, original.color_by,
+                original.regression, original.pareto, original.standardize, original.hires,
             )
             if same_shape:
                 self._override(self.custom.edited, name, key, None, None)

@@ -10,7 +10,7 @@ from typing import Any, Callable, Sequence, TypeVar
 from .preferences import Preferences
 
 T = TypeVar("T")
-KINDS = ("projects", "runs", "metrics", "config")
+KINDS = ("projects", "runs", "metrics", "config", "sweeps")
 PREF_KEY = "pins"
 
 

@@ -195,8 +195,9 @@ class ZoomableImage(Vertical):
         plan = self.viewport.plan(self._source.width, self._source.height, vp_w, vp_h, cell_w, cell_h)
         img.styles.width = plan.disp_w
         img.styles.height = plan.disp_h
-        if plan.is_full and not draft and self.path is not None:
-            img.image = self.path
+        if plan.is_full and not draft:
+            if img.image is not self._source:
+                img.image = self._source
         else:
             img.image = render_crop(self._source, plan, cell_w, cell_h, draft=draft)
         img.refresh(layout=True)
@@ -304,6 +305,7 @@ class ImageViewerScreen(Screen):
         subtitle: str = "",
         viewport: ImageViewport | None = None,
         legend: Sequence[tuple[str, str]] = (),
+        on_close: Callable[[], None] | None = None,
     ) -> None:
         super().__init__()
         self.items = list(items)
@@ -311,7 +313,14 @@ class ImageViewerScreen(Screen):
         self.viewer_subtitle = subtitle
         self.viewport = viewport.copy() if viewport is not None else ImageViewport()
         self._legend = list(legend)
+        self._on_close = on_close
         self.mode_index = 0
+
+    def on_unmount(self) -> None:
+        cb = self._on_close
+        self._on_close = None
+        if cb is not None:
+            cb()
 
     def _cell_viewport_size(self) -> tuple[int, int] | None:
         sizes = [

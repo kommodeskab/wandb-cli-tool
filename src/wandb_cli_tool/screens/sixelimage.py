@@ -22,9 +22,12 @@ from rich.segment import ControlType, Segment
 from rich.style import Style
 from textual.geometry import Region, Size
 from textual.strip import Strip
+from textual.widgets import Static
 from textual_image._sixel import image_to_sixels
 from textual_image.widget.sixel import Image as SixelImage
 from textual_image.widget.sixel import _CachedSixels, _ImageSixelImpl, _NoopRenderable
+
+from ..plain import plain
 
 SIXEL_BAND = 6  # pixel rows per sixel band
 PRE_ENCODED = "_wbt_sixel"  # attribute of a PIL image carrying its `PreEncoded` sixel data
@@ -116,6 +119,11 @@ class _SafeSixelImpl(_ImageSixelImpl, can_focus=False, inherit_css=False):
 
 class SafeSixelImage(SixelImage, Renderable=_NoopRenderable):
     """textual-image's sixel widget, drawing strictly inside its own cells."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        if hasattr(self, "on_error") and self.on_error is None:
+            self.on_error = lambda exc: Static(plain(f"Could not render image: {exc}"))
 
     def compose(self):
         yield _SafeSixelImpl(self.image, self._sixel_options)

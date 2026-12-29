@@ -3,7 +3,7 @@ import pytest
 from wandb_cli_tool import config
 
 
-from wandb_cli_tool.api import CopyEstimate, FileInfo, ProjectInfo, RunInfo, RunMetadata
+from wandb_cli_tool.api import CopyEstimate, FileInfo, ProjectInfo, RunInfo, RunMetadata, RunSnapshot, SweepInfo, SweepParam
 from wandb_cli_tool.api.cache import CACHE_DIR_ENV
 from wandb_cli_tool.images import ImageInfo, ImageSeries, ImageStep
 from wandb_cli_tool.tables import TableData, TableInfo
@@ -77,6 +77,53 @@ class FakeClient:
                 tags=tuple(self.tags.get(r.id, r.tags)),
                 notes=self.notes.get(r.id, r.notes),
             )
+
+    SWEEPS: dict = {}
+    RUN_CONFIGS: dict = {}
+    RUN_VALUES: dict = {}
+
+    def iter_sweeps(self, entity, project):
+        from dataclasses import replace
+
+        states = getattr(self, "sweep_states", {})
+        for s in self.SWEEPS.get((entity, project), []):
+            yield replace(s, state=states.get(s.id, s.state))
+
+    def sweep_details(self, entity, project, sweep_id):
+        from dataclasses import replace
+
+        states = getattr(self, "sweep_states", {})
+        for s in self.SWEEPS.get((entity, project), []):
+            if s.id == sweep_id:
+                return replace(s, state=states.get(s.id, s.state))
+        raise ValueError(f"Sweep {entity}/{project}/{sweep_id} not found")
+
+    def iter_run_snapshots(self, entity, project, *, sweep_id=None, run_ids=None):
+        wanted = set(run_ids) if run_ids is not None else None
+        for r in self.iter_runs(entity, project):
+            if sweep_id and r.sweep_id != sweep_id:
+                continue
+            if wanted is not None and r.id not in wanted:
+                continue
+            cfg = dict(self.RUN_CONFIGS.get(r.id, self.CONFIG))
+            vals = dict(self.RUN_VALUES.get(r.id, self.VALUES))
+            yield RunSnapshot(r, cfg, vals)
+
+    def sweep_url(self, entity, project, sweep_id):
+        return f"https://wandb.example/{entity}/{project}/sweeps/{sweep_id}"
+
+    def set_sweep_state(self, entity, project, sweep_id, state):
+        from wandb_cli_tool.sweeps import validate_sweep_state_transition
+
+        if self.fail_writes:
+            raise RuntimeError("permission denied")
+        info = self.sweep_details(entity, project, sweep_id)
+        target = validate_sweep_state_transition(info.state, state)
+        if not hasattr(self, "sweep_states"):
+            self.sweep_states = {}
+        self.sweep_states[sweep_id] = target
+        self.writes.append(("sweep_state", sweep_id, target))
+        return target
 
     def console_lines(self, ref):
         yield from self.LOGS

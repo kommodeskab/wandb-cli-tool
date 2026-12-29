@@ -162,10 +162,14 @@ async def test_plot_dialog_shows_and_reorders_selected_metrics_and_sizes_lists(m
         screen = await mine(pilot)
         dialog = await start_add(pilot, "plot")
         assert isinstance(dialog, PlotDialog)
-        assert dialog.query_one("#choices", SelectionList).styles.height.value == 12
-        assert dialog.query_one("#order", OptionList).styles.height.value == 10
-        await pick(pilot, dialog, (False, "acc"), (False, "trainer/loss"), (False, "val/loss"))
+        assert dialog.query_one("#choices", SelectionList).styles.height.value == 7
+        assert dialog.query_one("#choices", SelectionList).content_size.height == 5
         order = dialog.query_one("#order", OptionList)
+        assert order.display is False  # hidden until at least one metric is picked
+        await pick(pilot, dialog, (False, "acc"), (False, "trainer/loss"), (False, "val/loss"))
+        await settle(pilot, 2)
+        assert order.display is True
+        assert order.content_size.height == 3
         assert [str(order.get_option_at_index(i).prompt) for i in range(order.option_count)] == [
             "1. acc", "2. trainer/loss", "3. val/loss",
         ]
@@ -185,10 +189,11 @@ async def test_plot_dialog_shows_and_reorders_selected_metrics_and_sizes_lists(m
         # Top priority series ("val/loss") is plotted last (on top) with slot 0's color
         assert drawn[-1]["label"] == "val/loss" and drawn[-1]["color"] == hex_to_rgb(SERIES_DARK[0])
 
-        # BarDialog also uses the taller lists
+        # BarDialog also uses the 5-row metric list and dynamic order list
         bar_dialog = await start_add(pilot, "bar")
-        assert bar_dialog.query_one("#choices", SelectionList).styles.height.value == 12
-        assert bar_dialog.query_one("#order", OptionList).styles.height.value == 10
+        assert bar_dialog.query_one("#choices", SelectionList).styles.height.value == 7
+        assert bar_dialog.query_one("#choices", SelectionList).content_size.height == 5
+        assert bar_dialog.query_one("#order", OptionList).display is False
         await pilot.press("escape")
         await settle(pilot)
 

@@ -23,10 +23,12 @@ from textual.worker import get_current_worker
 from textual.widgets import DataTable, Header, Input, OptionList, Static, TabbedContent, TabPane
 from textual.widgets.option_list import Option
 
-from ..api import RunInfo, RunMetadata, RunRef
+from ..api import RunInfo, RunMetadata, RunRef, RunSnapshot
 from ..charts import (
-    AUDIO, BAR, IMAGE, RUNTIME, STEP, TABLE, WALL_TIME, ChartLayout, ChartSpec, Panel, build_panels, display_names,
+    AUDIO, BAR, CROSS_KINDS, IMAGE, PARALLEL, PCA, RUNTIME, SCATTER, STEP, TABLE, WALL_TIME,
+    ChartLayout, ChartSpec, Panel, build_panels, display_names,
 )
+from ..crossplots import assign_run_indices, available_fields, metric_field
 from ..compare import (
     MAX_OVERVIEW_LINES, CompareChart, ConfigDiff, compare_charts, diff_config, is_single_value, metric_rows,
     overview_column_widths, overview_rows, run_labels,
@@ -44,7 +46,8 @@ from .chart_widgets import CHART_CLASS, is_dark
 from .charts import SERIES_BATCH, SERIES_WORKERS, _or_default
 from .chart_editing import EDIT_ACTIONS, ChartEditing
 from .compare_widgets import (
-    CompareAudioView, CompareBarPlotView, CompareBarView, CompareBase, CompareImageView, ComparePlotView, CompareTableView,
+    CompareAudioView, CompareBarPlotView, CompareBarView, CompareBase, CompareImageView,
+    ComparePCAView, CompareParallelView, ComparePlotView, CompareScatterView, CompareTableView,
 )
 from .audiofetch import fetch_audio
 from .imagefetch import Superseded, fetch_frame
@@ -528,6 +531,7 @@ class CompareScreen(ChartEditing, Screen):
         if name is not None:
             self.higher ^= {name}
             self._save_higher()
+            self._sync_cross_fields()
             self._render_metrics()
             self._update_status()
 
@@ -535,6 +539,7 @@ class CompareScreen(ChartEditing, Screen):
         names = {r.name for r in metric_rows([d.values for d in self.data])}
         self.higher = names - self.higher
         self._save_higher()
+        self._sync_cross_fields()
         self._render_metrics()
         self._update_status()
 
@@ -644,6 +649,33 @@ class CompareScreen(ChartEditing, Screen):
 
     # ---- charts ----------------------------------------------------------------------
     empty_note = "None of these runs has metrics, tables, images or audio to chart."
+    allow_cross_run = True
+
+    def _snapshots(self) -> list[RunSnapshot]:
+        return assign_run_indices([RunSnapshot(d.info, d.config or {}, d.values) for d in self.data])
+
+    def on__cross_plot_base_spec_changed(self, event: CompareParallelView.SpecChanged) -> None:
+        event.stop()
+        if self.chart_layout is not None:
+            layout_idx = event.view.layout_index
+            if 0 <= layout_idx < len(self.panels[self.selected].charts):
+                self.chart_layout.set_chart(self.selected, layout_idx, event.spec)
+                self._save_layout()
+
+    def on_compare_plot_view_spec_changed(self, event: ComparePlotView.SpecChanged) -> None:
+        event.stop()
+        if self.chart_layout is not None:
+            layout_idx = event.view.layout_index
+            if 0 <= layout_idx < len(self.panels[self.selected].charts):
+                self.chart_layout.set_chart(self.selected, layout_idx, event.spec)
+                self._save_layout()
+                for other in self.query(ComparePlotView):
+                    if other is not event.view and other.layout_index == layout_idx:
+                        other.set_spec_hires(event.spec)
+
+    def _sync_cross_fields(self) -> None:
+        self.param_fields, self.metric_fields = available_fields(self._snapshots())
+        self.higher_metrics = {metric_field(m) for m in self.higher}
 
     @property
     def panels(self) -> list[Panel]:
@@ -661,6 +693,7 @@ class CompareScreen(ChartEditing, Screen):
         self.tables = sorted({t.key: t for d in self.data for t in d.tables}.values(), key=lambda t: t.key)
         self.images = sorted({i.key: i for d in self.data for i in d.images}.values(), key=lambda i: i.key)
         self.audios = sorted({a.key: a for d in self.data for a in d.audios}.values(), key=lambda a: a.key)
+        self._sync_cross_fields()
         self.chart_layout = ChartLayout(
             build_panels(
                 self.metrics, self.system_metrics, [t.key for t in self.tables],
@@ -745,13 +778,19 @@ class CompareScreen(ChartEditing, Screen):
         self.action_focus_chart(0)
 
     def _make_view(self, chart: CompareChart, index: int) -> CompareBase:
-        kinds = {BAR: CompareBarView, TABLE: CompareTableView, IMAGE: CompareImageView, AUDIO: CompareAudioView}
+        kinds = {
+            BAR: CompareBarView, TABLE: CompareTableView, IMAGE: CompareImageView, AUDIO: CompareAudioView,
+            PARALLEL: CompareParallelView, SCATTER: CompareScatterView, PCA: ComparePCAView,
+        }
         if chart.kind == BAR and chart.as_plot:
             return CompareBarPlotView(chart, index, self.labels)
         return kinds.get(chart.kind, ComparePlotView)(chart, index, self.labels)
 
     def _load_chart(self, view: CompareBase) -> None:
         chart = view.chart
+        if chart.kind in CROSS_KINDS:
+            view.show(self._snapshots())  # type: ignore[attr-defined]
+            return
         if chart.kind == TABLE:
             self._load_tables(view)
             return

@@ -390,7 +390,7 @@ async def test_chart_options_edits_plot_metrics_x_bar_order_table_and_images(mak
         assert isinstance(app.focused, ImageChartView) and app.focused.spec.y == "samples"
 
 
-async def test_editing_a_plot_shows_and_reorders_y_values_with_taller_lists(make_app):
+async def test_editing_a_plot_shows_and_reorders_y_values_with_5_row_list_and_auto_order(make_app):
     from textual.widgets import OptionList, SelectionList
 
     config.save(Credentials("k", "me"))
@@ -401,14 +401,16 @@ async def test_editing_a_plot_shows_and_reorders_y_values_with_taller_lists(make
         await settle(pilot)
         dialog = app.screen
         assert isinstance(dialog, ChartOptionsDialog)
-        assert dialog.query_one("#choices", SelectionList).styles.height.value == 10
-        assert dialog.query_one("#order", OptionList).styles.height.value == 8
+        assert dialog.query_one("#choices", SelectionList).styles.height.value == 7
+        assert dialog.query_one("#choices", SelectionList).content_size.height == 5
         order = dialog.query_one("#order", OptionList)
+        assert order.display is True and order.content_size.height == 1
         assert [str(order.get_option_at_index(i).prompt) for i in range(order.option_count)] == [
             "1. trainer/global_steps",
         ]
         dialog.query_one("#choices", SelectionList).select((False, "acc"))
         await settle(pilot, 2)
+        assert order.content_size.height == 2
         assert [str(order.get_option_at_index(i).prompt) for i in range(order.option_count)] == [
             "1. trainer/global_steps", "2. acc",
         ]
@@ -437,6 +439,15 @@ def test_x_limits_and_grid_are_parsed_saved_and_described():
     assert "X max" in parse_options("", "", "", False, False, "", "abc")
     assert ChartOptions.from_json({"xmin": 5, "xmax": 1}).xmin is None  # an impossible range is dropped
     assert ChartOptions.from_json({"ymin": 0}).grid is False  # files from before these options load
+    assert "xlabel" not in ChartOptions().to_json()
+    assert "ylabel" not in ChartOptions().to_json()
+    assert "font_size" not in ChartOptions().to_json()
+    styled = parse_options("", "", "", False, False, xlabel=" Epochs ", ylabel=" Loss ", font_size="18")
+    assert styled == ChartOptions(xlabel="Epochs", ylabel="Loss", font_size=18.0)
+    assert styled.describe() == "font 18"
+    assert ChartOptions.from_json(styled.to_json()) == styled
+    assert "Font size" in parse_options("", "", "", False, False, font_size="abc")
+    assert "Font size" in parse_options("", "", "", False, False, font_size="2")
 
 
 def test_the_axis_helper_applies_x_limits_and_the_grid():

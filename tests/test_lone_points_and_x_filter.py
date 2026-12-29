@@ -1,7 +1,7 @@
-"""A searchable x-axis in the plot dialogs, and series with one point drawn as a large dot."""
+"""A searchable single-choice dropdown for axis/field pickers, and lone points drawn as large dots."""
 
 from textual.app import App
-from textual.widgets import Input, SelectionList
+from textual.widgets import Input, OptionList
 
 from wandb_cli_tool.charts import ChartSpec
 from wandb_cli_tool.compare import CompareChart
@@ -16,12 +16,12 @@ CHOICES = [("Step", "_step"), ("Runtime", "_runtime"), ("train/acc", "train/acc"
 
 
 def shown(picker):
-    """Values listed (after the filter) and which of them are ticked."""
-    choices = picker.query_one("#x-choices", SelectionList)
-    return [choices.get_option_at_index(i).value for i in range(choices.option_count)], list(choices.selected)
+    """Values currently listed in the dropdown OptionList and whether it is open."""
+    choices = picker.query_one("#x-choices", OptionList)
+    return list(picker._shown_values), choices.display
 
 
-async def test_x_axis_is_a_filterable_list_with_a_single_tick():
+async def test_x_axis_is_a_filterable_dropdown():
     class Host(App):
         def compose(self):
             yield XAxisPicker(CHOICES, "val/acc")
@@ -29,27 +29,51 @@ async def test_x_axis_is_a_filterable_list_with_a_single_tick():
     app = Host()
     async with app.run_test() as pilot:
         picker = app.query_one(XAxisPicker)
-        assert shown(picker) == ([v for _, v in CHOICES], ["val/acc"]) and picker.value == "val/acc"
-        picker.query_one("#x-filter", Input).value = "ACC"  # case-insensitive substring
+        inp = picker.query_one("#x-filter", Input)
+        choices = picker.query_one("#x-choices", OptionList)
+        # Collapsed by default, showing the selected option's name in the input.
+        assert picker.value == "val/acc"
+        assert inp.value == "val/acc"
+        assert choices.display is False
+
+        # Typing opens and filters the dropdown case-insensitively.
+        inp.value = "ACC"
         await settle(pilot)
-        assert shown(picker) == (["train/acc", "val/acc"], ["val/acc"])
-        picker.query_one("#x-choices", SelectionList).select("train/acc")  # ticking another unticks the first
+        assert shown(picker) == (["train/acc", "val/acc"], True)
+        # Picking from the filtered list puts its label in the box and collapses the dropdown.
+        choices.highlighted = 0
+        picker._pick_index(0)
         await settle(pilot)
-        assert shown(picker) == (["train/acc", "val/acc"], ["train/acc"]) and picker.value == "train/acc"
-        picker.query_one("#x-filter", Input).value = "run"  # the tick survives being filtered out
+        assert picker.value == "train/acc"
+        assert inp.value == "train/acc"
+        assert choices.display is False
+
+        # Bracketed names are literal text.
+        inp.value = "[/x"
         await settle(pilot)
-        assert shown(picker) == (["_runtime"], []) and picker.value == "train/acc"
-        picker.query_one("#x-filter", Input).value = "[/x"  # bracketed names are literal text
+        assert shown(picker) == (["lr"], True)
+        picker._pick_index(0)
         await settle(pilot)
-        assert shown(picker) == (["lr"], [])
-        picker.query_one("#x-filter", Input).value = ""
-        await settle(pilot)
-        picker.query_one("#x-choices", SelectionList).deselect("train/acc")
+        assert picker.value == "lr"
+        assert inp.value == "lr [/x]"
+        assert choices.display is False
+
+        # Clearing the input leaves value as None until a choice is picked or cancelled.
+        inp.value = ""
         await settle(pilot)
         assert picker.value is None
+        assert choices.display is True
+        assert picker._shown_values == [v for _, v in CHOICES]
+
+        # Escape cancels filtering and restores the previously committed value.
+        await pilot.press("escape")
+        await settle(pilot)
+        assert picker.value == "lr"
+        assert inp.value == "lr [/x]"
+        assert choices.display is False
 
 
-async def test_typing_in_the_x_filter_and_ticking_with_the_keyboard():
+async def test_typing_in_the_x_dropdown_and_picking_with_enter():
     class Host(App):
         def compose(self):
             yield XAxisPicker(CHOICES, "_step")
@@ -57,13 +81,21 @@ async def test_typing_in_the_x_filter_and_ticking_with_the_keyboard():
     app = Host()
     async with app.run_test() as pilot:
         picker = app.query_one(XAxisPicker)
-        picker.query_one("#x-filter", Input).focus()
-        await pilot.press(*"val", "tab", "space")
+        inp = picker.query_one("#x-filter", Input)
+        inp.focus()
+        await settle(pilot)
+        await pilot.press(*"val", "enter")
         await settle(pilot)
         assert picker.value == "val/acc"
-        picker.query_one("#x-filter", Input).value = ""
+        assert inp.value == "val/acc"
+        assert picker.query_one("#x-choices", OptionList).display is False
+
+        # Arrow down opens dropdown and moves selection; Enter picks it.
+        await pilot.press("down", "down", "enter")
         await settle(pilot)
-        assert shown(picker)[1] == ["val/acc"]
+        assert picker.query_one("#x-choices", OptionList).display is False
+        assert picker.value == "lr"
+        assert inp.value == "lr [/x]"
 
 
 async def test_x_axis_choices_can_change():
@@ -76,7 +108,11 @@ async def test_x_axis_choices_can_change():
         picker = app.query_one(XAxisPicker)
         picker.set_choices([("Runtime", "_runtime"), ("Wall time", "_timestamp")])
         await settle(pilot)
-        assert shown(picker) == (["_runtime", "_timestamp"], ["_runtime"])
+        assert picker.value == "_runtime"
+        assert picker.query_one("#x-filter", Input).value == "Runtime"
+        picker.open_dropdown()
+        await settle(pilot)
+        assert shown(picker) == (["_runtime", "_timestamp"], True)
 
 
 async def test_a_plot_needs_an_x_axis(make_app):
@@ -91,11 +127,11 @@ async def test_a_plot_needs_an_x_axis(make_app):
         await open_charts(pilot)
         dialog = await start_add(pilot, "plot")
         await pick(pilot, dialog, (False, "acc"))
-        dialog.query_one("#x-choices", SelectionList).deselect("_step")
+        dialog.query_one("#x-filter", Input).value = ""
         await settle(pilot)
         await pilot.click("#ok")
         await settle(pilot)
-        assert app.screen is dialog and "Tick an x-axis." in str(dialog.query_one("#plot-error").render())
+        assert app.screen is dialog and "Choose an x-axis." in str(dialog.query_one("#plot-error").render())
 
 
 def spy(monkeypatch, plt):

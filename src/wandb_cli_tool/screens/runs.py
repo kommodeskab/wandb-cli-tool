@@ -54,6 +54,7 @@ class RunsScreen(BrowseScreen):
         Binding("space", "toggle_select", "Select run"),
         Binding("ctrl+a", "select_shown", "Select all shown", key_display="Ctrl+A"),
         Binding("c", "compare", "Compare selected"),
+        Binding("x", "sweeps", "Sweeps"),
         Binding("u", "clear_selection", "Clear selection"),
         Binding("p", "pin", "Pin"),
         Binding("a", "actions", "Actions"),
@@ -62,7 +63,7 @@ class RunsScreen(BrowseScreen):
         Binding("w", "toggle_full_names", "Full names"),
     ]
     DEFAULT_CSS = "#filter { display: none; margin: 0 1; }"
-    columns = ("Run", "Status", "Started", "Run time", "Group", "Tags", "Note", "ID")
+    columns = ("Run", "Status", "Started", "Run time", "Group", "Tags", "Note", "ID", "Sweep")
     empty_text = "No runs in this project."
     app: "WandbCliApp"
 
@@ -392,6 +393,14 @@ class RunsScreen(BrowseScreen):
         runs = [(self._ref(item), item.label) for item in chosen]
         self.app.push_screen(CompareScreen(self.entity, self.project, runs))
 
+    def action_sweeps(self) -> None:
+        from .sweeps import SweepsScreen
+
+        key = self._cursor_key()
+        item = self._items.get(key) if key else None
+        sweep_id = item.cells[8] if item and len(item.cells) > 8 and item.cells[8] != "—" else ""
+        self.app.push_screen(SweepsScreen(self.entity, self.project, highlight=sweep_id))
+
     @staticmethod
     def _cell(value):
         return plain(value) if isinstance(value, str) else value
@@ -409,7 +418,10 @@ class RunsScreen(BrowseScreen):
             return item.sort[index]
         if column in ("runtime", "activity"):
             return None
-        cell = item.cells[{"name": 0, "status": 1, "started": 2, "group": 4, "tags": 5, "note": 6, "id": 7}[column]]
+        col_idx = {"name": 0, "status": 1, "started": 2, "group": 4, "tags": 5, "note": 6, "id": 7, "sweep": 8}[column]
+        if col_idx >= len(item.cells):
+            return None
+        cell = item.cells[col_idx]
         if column == "status":
             return status_rank(cell)
         return None if cell == "—" else cell
@@ -461,15 +473,18 @@ class RunsScreen(BrowseScreen):
                 ", ".join(r.tags) or "—",
                 note_line or "—",
                 r.id,
+                r.sweep_id or "—",
             )
             sort = (  # raw values, so run time sorts as a number and "—" cells count as empty
                 r.name, status_rank(r.state), r.created_at or None, r.runtime_seconds(),
                 r.group or None, ", ".join(r.tags) or None, note_line or None, r.id, r.heartbeat_at or None,
+                r.sweep_id or None,
             )
             yield Item(r.id, cells, r.version or "", sort)
 
     def render_cells(self, item: Item) -> tuple[RenderableType, ...]:
-        name, state, started, runtime, group, tags, note, run_id = item.cells
+        name, state, started, runtime, group, tags, note, run_id = item.cells[:8]
+        sweep = item.cells[8] if len(item.cells) > 8 else "—"
         shown_name: RenderableType = name if self.full_names else truncate_middle(name, MAX_RUN_NAME_CHARS)
         shown_note = truncate_note(note, MAX_NOTE_CHARS)
         if item.key in self.pinned or item.key in self.selected:
@@ -479,14 +494,19 @@ class RunsScreen(BrowseScreen):
                 shown_name,
             )
         status = Text("● " + state if state == "running" else state, style=STATE_STYLES.get(state, ""))
-        return (shown_name, status, started, Text(runtime, justify="right"), group, tags, shown_note, run_id)
+        return (shown_name, status, started, Text(runtime, justify="right"), group, tags, shown_note, run_id, sweep)
 
     @property
     def _cache_key(self) -> str:
         return f"runs:{self.entity}/{self.project}"
 
     def cached_items(self) -> list[Item] | None:
-        items = items_from_cache(self.app.cache.get("list", self._cache_key), len(self.columns))
+        raw = self.app.cache.get("list", self._cache_key)
+        items = items_from_cache(raw, len(self.columns))
+        if items is None and raw:
+            old = items_from_cache(raw, 8)
+            if old:
+                items = [Item(i.key, (*i.cells, "—"), i.meta, i.sort) for i in old]
         return [i for i in items if not self._is_deleted(i.key)] if items else items
 
     def store_items(self, items: list[Item]) -> None:

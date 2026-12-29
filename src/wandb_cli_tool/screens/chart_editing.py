@@ -10,10 +10,11 @@ a comparison draws a multi-metric plot as several charts)."""
 
 from __future__ import annotations
 
-from ..charts import AUDIO, BAR, IMAGE, PLOT, TABLE, ChartSpec
+from ..charts import AUDIO, BAR, IMAGE, PARALLEL, PCA, PLOT, SCATTER, TABLE, ChartSpec
 from .chart_dialogs import (
     AudioDialog, BarDialog, ChartKindDialog, ChartOptionsDialog, ImageDialog, PlotDialog, TableDialog,
 )
+from .cross_dialogs import PCADialog, ParallelCoordsDialog, ScatterDialog
 from .dialogs import ConfirmDialog, NewPanelDialog
 
 EDIT_ACTIONS = ("new_panel", "add_chart", "chart_options", "pin_item", "delete_item", "reset_layout")
@@ -22,6 +23,12 @@ EDIT_ACTIONS = ("new_panel", "add_chart", "chart_options", "pin_item", "delete_i
 class ChartEditing:
     empty_note = "This run has no metrics, tables, images or audio to chart."
     audios: tuple = ()  # a comparison does not show audio
+    allow_cross_run: bool = False
+    cross_run_only: bool = False
+    param_fields: tuple = ()
+    metric_fields: tuple = ()
+    higher_metrics: set = set()
+    default_log_fields: set = set()
 
     def _panel_list_focused(self) -> bool:
         try:
@@ -85,7 +92,17 @@ class ChartEditing:
         if not self.ready or not self.panels:
             return
         values = len(self.metrics) + len(self.system_metrics)
-        if not (values or self.tables or self.images or self.audios):
+        n_params = len(self.param_fields)
+        n_metrics = len(self.metric_fields)
+        n_cross = n_params + n_metrics
+        parallel_ok = n_cross >= 2
+        scatter_ok = n_cross >= 2
+        pca_ok = n_params >= 2 and n_metrics >= 1
+        if self.cross_run_only:
+            if not (parallel_ok or scatter_ok or pca_ok):
+                self.notify(self.empty_note, severity="warning")
+                return
+        elif not (values or self.tables or self.images or self.audios or (self.allow_cross_run and (parallel_ok or scatter_ok or pca_ok))):
             self.notify(self.empty_note, severity="warning")
             return
         self.app.push_screen(
@@ -95,6 +112,11 @@ class ChartEditing:
                 table_ok=bool(self.tables),
                 image_ok=bool(self.images),
                 audio_ok=bool(self.audios),
+                include_cross_run=self.allow_cross_run,
+                cross_run_only=self.cross_run_only,
+                parallel_ok=parallel_ok,
+                scatter_ok=scatter_ok,
+                pca_ok=pca_ok,
             ),
             self._on_kind,
         )
@@ -110,6 +132,21 @@ class ChartEditing:
             self.app.push_screen(ImageDialog(self.images), self._on_add_chart)
         elif kind == AUDIO:
             self.app.push_screen(AudioDialog(self.audios), self._on_add_chart)
+        elif kind == PARALLEL:
+            self.app.push_screen(
+                ParallelCoordsDialog(self.param_fields, self.metric_fields, default_higher=self.higher_metrics, default_logs=self.default_log_fields),
+                self._on_add_chart,
+            )
+        elif kind == SCATTER:
+            self.app.push_screen(
+                ScatterDialog(self.param_fields, self.metric_fields, default_higher=self.higher_metrics),
+                self._on_add_chart,
+            )
+        elif kind == PCA:
+            self.app.push_screen(
+                PCADialog(self.param_fields, self.metric_fields, default_higher=self.higher_metrics),
+                self._on_add_chart,
+            )
 
     async def _on_add_chart(self, spec: ChartSpec | None) -> None:
         if not spec:
@@ -124,10 +161,15 @@ class ChartEditing:
         if focused is None:
             return
         spec, index = focused
-        self.app.push_screen(
-            ChartOptionsDialog(spec, self.metrics, self.system_metrics, self.tables, self.images, self.audios),
-            lambda new: self._on_edit_chart(index, new),
-        )
+        if spec.kind == PARALLEL:
+            dialog = ParallelCoordsDialog(self.param_fields, self.metric_fields, initial=spec, default_higher=self.higher_metrics, default_logs=self.default_log_fields)
+        elif spec.kind == SCATTER:
+            dialog = ScatterDialog(self.param_fields, self.metric_fields, initial=spec, default_higher=self.higher_metrics)
+        elif spec.kind == PCA:
+            dialog = PCADialog(self.param_fields, self.metric_fields, initial=spec, default_higher=self.higher_metrics)
+        else:
+            dialog = ChartOptionsDialog(spec, self.metrics, self.system_metrics, self.tables, self.images, self.audios)
+        self.app.push_screen(dialog, lambda new: self._on_edit_chart(index, new))
 
     async def _on_edit_chart(self, index: int, spec: ChartSpec | None) -> None:
         if not spec:

@@ -4,9 +4,10 @@ import os
 import shlex
 import tempfile
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from ..formatting import parse_time, utcnow
 
@@ -47,6 +48,7 @@ class RunInfo:
     group: str = ""
     tags: tuple[str, ...] = ()
     notes: str = ""
+    sweep_id: str = ""
 
     def runtime_seconds(self, now: datetime | None = None) -> float | None:
         """Wall-clock time since start: until now if running, else until the last
@@ -60,6 +62,55 @@ class RunInfo:
     @property
     def version(self) -> str | None:
         return (self.heartbeat_at or "-") if self.state in FINISHED_STATES else None
+
+
+@dataclass(frozen=True)
+class SweepParam:
+    """One hyperparameter declared in a W&B sweep config."""
+
+    name: str
+    distribution: str = ""
+    min: float | None = None
+    max: float | None = None
+    values: tuple[Any, ...] = ()
+
+    @property
+    def is_log(self) -> bool:
+        return "log" in self.distribution.lower()
+
+
+@dataclass(frozen=True)
+class SweepInfo:
+    """Metadata and parsed config for one W&B sweep."""
+
+    id: str  # 8-char sweep identifier (GraphQL `name`, e.g. "9r2hz9at")
+    name: str
+    state: str = ""  # uppercase: RUNNING, PAUSED, FINISHED, CANCELED, PENDING, ...
+    method: str = ""  # lowercased: bayes, grid, random, ...
+    metric_name: str = ""
+    metric_goal: str = "minimize"  # "minimize" or "maximize"
+    parameters: tuple[SweepParam, ...] = ()
+    run_count: int | None = None
+    expected_run_count: int | None = None
+    created_at: str = ""
+    updated_at: str = ""
+    description: str = ""
+    storage_id: str = ""  # internal GraphQL node `id` (used by upsertSweep)
+    config: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def higher_is_better(self) -> bool:
+        return self.metric_goal == "maximize"
+
+
+@dataclass(frozen=True)
+class RunSnapshot:
+    """One run's list info plus its config and numeric summary metrics (for sweeps and cross-run plots)."""
+
+    info: RunInfo
+    config: dict[str, Any] = field(default_factory=dict)
+    metrics: dict[str, float] = field(default_factory=dict)
+    index: int | None = None  # chronological submission order (0 = oldest)
 
 
 @dataclass(frozen=True)

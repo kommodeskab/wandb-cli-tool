@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Mapping
 
 from rich.align import Align
 from rich.console import RenderableType, RenderResult
 from rich.text import Text
+from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
 from textual.events import Click
@@ -17,7 +19,7 @@ from textual.widgets import DataTable, Static
 from textual_plotext import PlotextPlot
 
 from ..barchart import layout_bars
-from ..charts import ChartSpec, axis_label, display_names
+from ..charts import WALL_TIME, ChartSpec, axis_label, display_names
 from ..images import IMAGE_ERRORS, ImageSeries, StepCursor, index_at, slider_geometry
 from ..imageview import ImageViewport
 from ..palette import hex_to_rgb, series_color
@@ -25,11 +27,14 @@ from ..plain import plain, plain_title
 from ..series import Point, downsample_points, prepare_points
 from ..tables import TableData
 from .chart_viewer import ChartViewerScreen
+from .hires_mixin import HiresMixin
 from .image_viewer import ImageViewerScreen, ZoomableImage
 
 PLOT_HEIGHT = 20
+PLOT_HIRES_HEIGHT = 24
 PLOT_MAX_POINTS = 300
 FULL_PLOT_MAX_POINTS = 600
+HIRES_PLOT_MAX_POINTS = 1200
 NOTE_HEIGHT = 5  # a chart with nothing to show in this run collapses to a short note
 SINGLE_HEIGHT = 7  # one number instead of a plot
 TABLE_MAX_HEIGHT = 20  # taller tables scroll inside this
@@ -119,53 +124,147 @@ _NAV_BINDINGS = [
 
 
 class CachedPlotextPlot(PlotextPlot):
-    """A PlotextPlot that caches its rendered ANSI Text until the plot data, size, or theme changes."""
+    """A PlotextPlot that caches its rendered ANSI Text until the plot data, size, theme, or Y-axis title changes."""
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self._plot_version = 0
-        self._render_cache: tuple[tuple[int, int, int, str], RenderableType] | None = None
+        self.y_axis_title = ""
+        self._plot_cache: tuple[tuple[int, int, int, str, str], RenderableType] | None = None
 
     def _invalidate_plot(self) -> None:
         self._plot_version += 1
-        self._render_cache = None
+        self._plot_cache = None
 
     def _render_plot(self) -> RenderableType:
+        theme = self._get_plotext_theme_name(self.app.theme)
         key = (
             self._plot_version,
             self.size.width,
             self.size.height,
-            self._get_plotext_theme_name(self.app.theme),
+            theme,
+            self.y_axis_title,
         )
-        if self._render_cache is not None and self._render_cache[0] == key:
-            return self._render_cache[1]
-        rendered = PlotextPlot.render(self)
-        self._render_cache = (key, rendered)
+        if self._plot_cache is not None and self._plot_cache[0] == key:
+            return self._plot_cache[1]
+        if not self.y_axis_title or self.size.width < 12 or self.size.height < 4:
+            rendered = PlotextPlot.render(self)
+        else:
+            self._plot.plotsize(max(8, self.size.width - 2), self.size.height)
+            self._plot._set_size(max(8, self.size.width - 2), self.size.height)
+            self._plot.theme(theme)
+            raw_text = Text.from_ansi(self._plot.build())
+            lines = raw_text.split("\n")
+            plain_lines = raw_text.plain.splitlines()
+            top = next((i for i, l in enumerate(plain_lines) if "┌" in l), 0)
+            bot = next((i for i, l in enumerate(plain_lines) if "└" in l), max(0, len(lines) - 1))
+            span = max(1, bot - top + 1)
+            lbl = self.y_axis_title if len(self.y_axis_title) <= span else self.y_axis_title[: max(1, span - 1)] + "…"
+            start = top + (span - len(lbl)) // 2
+            prefixed: list[Text] = []
+            for i, line in enumerate(lines):
+                if start <= i < start + len(lbl):
+                    row = Text(f"{lbl[i - start]} ", style="dim")
+                else:
+                    row = Text("  ")
+                row.append_text(line)
+                prefixed.append(row)
+            rendered = Text("\n").join(prefixed)
+        self._plot_cache = (key, rendered)
         return rendered
 
+    def render(self) -> RenderableType:
+        return self._render_plot()
 
-class ChartView(ChartBase, CachedPlotextPlot):
-    """One or more series against an x-axis. One series with one point is shown as a number."""
+
+class ChartView(HiresMixin, ChartBase, CachedPlotextPlot):
+    """One or more series against an x-axis. One series with one point is shown as a number.
+    Press `h` to toggle high-resolution Pillow image rendering."""
 
     can_focus = True
-    BINDINGS = [Binding("enter", "open_chart", "Open plot"), *_NAV_BINDINGS]
+    BINDINGS = [
+        Binding("enter", "open_chart", "Open plot"),
+        Binding("h", "toggle_hires", "High-res"),
+        *_NAV_BINDINGS,
+    ]
     DEFAULT_CSS = """
     ChartView { height: 20; border: round $primary; margin-bottom: 1; }
     ChartView:focus { border: round $accent; }
+    ChartView #hires-img { display: none; width: 1fr; height: 1fr; }
     """
+
+    class SpecChanged(Message):
+        """Posted when the user toggles high-res rendering so the layout can persist it."""
+
+        def __init__(self, view: "ChartView", spec: ChartSpec) -> None:
+            super().__init__()
+            self.view = view
+            self.spec = spec
 
     def __init__(self, spec: ChartSpec, index: int, *, full_screen: bool = False) -> None:
         super().__init__()
         self._init_chart(spec, index)
+        self._init_hires()
         self.full_screen = full_screen
         self.border_subtitle = "loading…"
         self.single: Point | None = None  # one data point: shown as a number
         self.note: str | None = None  # nothing to plot in this run: say why instead
         self._series: dict[str, list[Point]] | None = None
         self._absent: tuple[str, ...] = ()
+        self._did_mount = False
+        self._hires_data = None
+        self._pending_hires = False
         if full_screen:
             self.can_focus = False
             self.add_class("viewer-full")
+
+    def compose(self) -> ComposeResult:
+        yield ZoomableImage(interactive=False, id="hires-img")
+
+    def on_mount(self) -> None:
+        self._did_mount = True
+        if self._pending_hires and self._hires_active():
+            self._pending_hires = False
+            self._schedule_hires_render()
+
+    def on_resize(self) -> None:
+        self._handle_hires_resize()
+
+    def _hires_active(self) -> bool:
+        return bool(self.spec.hires and self._series is not None and self.single is None and self.note is None)
+
+    def _hires_payload(self):
+        return self._hires_data
+
+    def _hires_render_pil(self, payload, width_px: int, height_px: int, dark: bool, bg_rgb, *, cell_h: float = 20.0):
+        from ..parallel_hires import render_line_plot_pil
+
+        series, x_lbl, y_lbl, opts, x_is_wt, legend_items = payload
+        return render_line_plot_pil(
+            series, x_lbl, opts, width_px, height_px,
+            y_label=y_lbl, x_is_walltime=x_is_wt, legend_items=legend_items,
+            cell_h=cell_h, dark=dark, bg_rgb=bg_rgb,
+        )
+
+    def _hires_on_error(self, message: str) -> None:
+        self.show_unavailable(message)
+
+    def _set_hires_visible(self, visible: bool) -> None:
+        img = self._hires_img_widget()
+        if img is not None:
+            img.display = visible
+
+    def toggle_state(self, action: str) -> bool | None:
+        return bool(self.spec.hires) if action == "toggle_hires" else None
+
+    def action_toggle_hires(self) -> None:
+        if self.full_screen:
+            return
+        self.spec = replace(self.spec, hires=not self.spec.hires)
+        self.refresh_bindings()
+        if self._series is not None:
+            self.show(self._series, self._absent)
+        self.post_message(self.SpecChanged(self, self.spec))
 
     def render(self) -> RenderableType:
         if self.note is not None:
@@ -176,15 +275,21 @@ class ChartView(ChartBase, CachedPlotextPlot):
             body.append(f"{y:.6g}\n", style="bold")
             body.append(f"{axis_label(self.spec.x)} = {x:.6g}", style="dim")
             return Align.center(body, vertical="middle")
+        if self._hires_active():
+            return ""
         return self._render_plot()
 
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if action == "open_chart":
             return not self.full_screen and self._series is not None and self.note is None
+        if action == "toggle_hires":
+            return not self.full_screen and self._series is not None and self.single is None and self.note is None
         return True
 
     def action_open_chart(self) -> None:
         if self.full_screen or self._series is None or self.note is not None:
+            return
+        if self._hires_active() and self._open_hires_viewer(self.spec.title, str(self.border_subtitle or "")):
             return
         full = ChartView(self.spec, 0, full_screen=True)
         series, absent = self._series, self._absent
@@ -194,6 +299,10 @@ class ChartView(ChartBase, CachedPlotextPlot):
 
     def show_unavailable(self, message: str) -> None:
         """This run has none of what the chart needs (e.g. its metrics were never logged here)."""
+        self._reset_hires_state()
+        self._hires_data = None
+        self._pending_hires = False
+        self._set_hires_visible(False)
         self.note, self.single = message, None
         self._series, self._absent = None, ()
         if not self.full_screen:
@@ -222,22 +331,75 @@ class ChartView(ChartBase, CachedPlotextPlot):
         series = prepared
         first = series.get(names[0], []) if names else []
         self.single = first[0] if len(names) == 1 and len(first) == 1 else None
-        if not self.full_screen:
-            self.styles.height = SINGLE_HEIGHT if self.single else PLOT_HEIGHT
         if self.single:
+            self._reset_hires_state()
+            self._hires_data = None
+            self._pending_hires = False
+            self._set_hires_visible(False)
+            if not self.full_screen:
+                self.styles.height = SINGLE_HEIGHT
             self.border_subtitle = ""
             self._invalidate_plot()
             self.refresh()
             if self.is_attached and self.has_focus_within:
                 self.refresh_bindings()
             return
+
         drawn = [n for n in names if series.get(n)]
-        if not drawn:
-            plt.title(f"No data for x = {axis_label(spec.x)}")
-            self.border_subtitle = ""
+        dark = is_dark(self)
+        labels = display_names(names, spec.system)
+        x_lbl = opts.xlabel or axis_label(spec.x)
+        y_lbl = opts.ylabel
+        if drawn:
+            no_data = [lab for n, lab in zip(names, labels) if n not in absent and not series.get(n)]
+            not_here = [lab for n, lab in zip(names, labels) if n in absent]
+            note = (f"  ·  no data: {', '.join(no_data)}" if no_data else "") + (
+                f"  ·  not logged in this run: {', '.join(not_here)}" if not_here else ""
+            )
+            hires_tag = "  ·  high-res" if spec.hires else ""
+            self.border_subtitle = plain_title(f"x: {x_lbl}{plot_note(opts, dropped)}{note}{hires_tag}")
         else:
-            dark = is_dark(self)
-            labels = display_names(names, spec.system)
+            self.border_subtitle = plain_title("high-res") if spec.hires else ""
+
+        if spec.hires:
+            if not self.full_screen:
+                self.styles.height = PLOT_HIRES_HEIGHT
+            order = list(reversed(list(enumerate(zip(names, labels)))))
+            order.sort(key=lambda item: len(series.get(item[1][0]) or ()) == 1)
+            pil_series = [
+                (series_color(slot, dark), downsample_points(series[name], HIRES_PLOT_MAX_POINTS))
+                for slot, (name, _) in order
+                if series.get(name)
+            ]
+            legend_items = (
+                [(series_color(slot, dark), label) for slot, (name, label) in enumerate(zip(names, labels)) if series.get(name)]
+                if len(names) > 1
+                else ()
+            )
+            self._hires_data = (pil_series, x_lbl, y_lbl, opts, spec.x == WALL_TIME, legend_items)
+            self._set_hires_visible(True)
+            self._last_hires_req = None
+            if self._hires_is_live():
+                self._pending_hires = False
+                self._schedule_hires_render()
+            else:
+                self._pending_hires = True
+            self._invalidate_plot()
+            self.refresh()
+            if self.is_attached and self.has_focus_within:
+                self.refresh_bindings()
+            return
+
+        self._reset_hires_state()
+        self._hires_data = None
+        self._pending_hires = False
+        self._set_hires_visible(False)
+        if not self.full_screen:
+            self.styles.height = PLOT_HEIGHT
+        if not drawn:
+            self.y_axis_title = ""
+            plt.title(f"No data for x = {x_lbl}")
+        else:
             limit = FULL_PLOT_MAX_POINTS if self.full_screen else PLOT_MAX_POINTS
             # Draw in reverse order so the top-listed (index 0) series paints on top of the rest;
             # lone points go last so no line covers them
@@ -250,20 +412,19 @@ class ChartView(ChartBase, CachedPlotextPlot):
                 shown = downsample_points(points, limit)
                 # a legend whenever there are two or more series
                 plot_series(plt, shown, series_color(slot, dark), label if len(names) > 1 else None)
-            plt.xlabel(axis_label(spec.x))
+            plt.xlabel(x_lbl)
+            self.y_axis_title = y_lbl
             apply_axis_options(plt, opts, [p[1] for n in drawn for p in series[n]], [p[0] for n in drawn for p in series[n]])
-            no_data = [lab for n, lab in zip(names, labels) if n not in absent and not series.get(n)]
-            not_here = [lab for n, lab in zip(names, labels) if n in absent]
-            note = (f"  ·  no data: {', '.join(no_data)}" if no_data else "") + (
-                f"  ·  not logged in this run: {', '.join(not_here)}" if not_here else ""
-            )
-            self.border_subtitle = plain_title(f"x: {axis_label(spec.x)}{plot_note(opts, dropped)}{note}")
         self._invalidate_plot()
         self.refresh()
         if self.is_attached and self.has_focus_within:
             self.refresh_bindings()
 
     def fail(self, message: str) -> None:
+        self._reset_hires_state()
+        self._hires_data = None
+        self._pending_hires = False
+        self._set_hires_visible(False)
         self.single = None
         self._series, self._absent = None, ()
         self.plt.clear_figure()
@@ -838,9 +999,12 @@ class ImageChartView(ChartBase, Vertical):
 
 
 def make_chart_widget(spec: ChartSpec, index: int) -> Widget:
-    from ..charts import AUDIO, BAR, IMAGE, TABLE
+    from ..charts import AUDIO, BAR, CROSS_KINDS, IMAGE, TABLE
     from .audio_widgets import AudioChartView
+    from .cross_widgets import CrossRunUnavailableView
 
+    if spec.kind in CROSS_KINDS:
+        return CrossRunUnavailableView(spec, index)
     if spec.kind == BAR and spec.as_plot:
         return BarPlotView(spec, index)
     return {BAR: BarView, TABLE: TableView, IMAGE: ImageChartView, AUDIO: AudioChartView}.get(spec.kind, ChartView)(spec, index)

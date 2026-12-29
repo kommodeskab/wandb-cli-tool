@@ -7,16 +7,18 @@ import threading
 import json
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterator, Protocol
+from typing import Any, Iterator, Protocol, Sequence
+from urllib.parse import quote_plus
 
 from ..formatting import parse_time
 from ..series import Point, extract_points, numeric_values, plottable_keys
+from ..sweeps import parse_sweep_node, validate_sweep_state_transition
 from ..audio import AudioInfo, audio_entries, parse_audio_steps
 from ..images import MAX_IMAGE_STEPS, ImageInfo, ImageSeries, image_entries, parse_image_steps
 from ..tables import MAX_TABLE_BYTES, TableData, TableInfo, parse_table, table_entries
 from .models import (  # noqa: F401  (safe_relative_path is re-exported)
-    CopyEstimate, FileInfo, ProjectInfo, RunInfo, RunMetadata, RunRef, download_run_file, is_inside,
-    parse_metadata, safe_relative_path,
+    CopyEstimate, FileInfo, ProjectInfo, RunInfo, RunMetadata, RunRef, RunSnapshot, SweepInfo,
+    download_run_file, is_inside, parse_metadata, safe_relative_path,
 )
 from .copy_run import SKIP_FILES, CopyJob, is_system_artifact
 
@@ -32,6 +34,38 @@ query RunSampledHistory($project: String!, $entity: String!, $name: String!, $sp
 """
 RUNS_PER_PAGE = 100
 PROJECTS_PER_PAGE = 100
+SWEEPS_PER_PAGE = 50
+RUN_SNAPSHOT_BATCH = 100
+
+GET_SWEEPS_FALLBACK_GQL = """
+query GetSweeps($project: String!, $entity: String!, $cursor: String, $perPage: Int = 50) {
+  project(name: $project, entityName: $entity) {
+    totalSweeps
+    sweeps(after: $cursor, first: $perPage) {
+      pageInfo { endCursor hasNextPage }
+      edges { node {
+        id name displayName method state description bestLoss config createdAt updatedAt runCount runCountExpected
+      } }
+    }
+  }
+}
+"""
+GET_SWEEP_FALLBACK_GQL = """
+query GetSweep($name: String!, $project: String, $entity: String) {
+  project(name: $project, entityName: $entity) {
+    sweep(sweepName: $name) {
+      id name displayName method state description bestLoss config createdAt updatedAt runCount runCountExpected
+    }
+  }
+}
+"""
+UPSERT_SWEEP_STATE_GQL = """
+mutation UpsertSweep($id: ID, $state: String, $entityName: String, $projectName: String) {
+  upsertSweep(input: {id: $id, state: $state, entityName: $entityName, projectName: $projectName}) {
+    sweep { name state }
+  }
+}
+"""
 
 # One request per page of projects, each with its single most recently active run and
 # run counts. Cheaper than several requests per project. Uses only fields/arguments the
@@ -107,6 +141,18 @@ class WandbClient(Protocol):
     def iter_projects(self, entity: str) -> Iterator[ProjectInfo]: ...
 
     def iter_runs(self, entity: str, project: str) -> Iterator[RunInfo]: ...
+
+    def iter_sweeps(self, entity: str, project: str) -> Iterator[SweepInfo]: ...
+
+    def sweep_details(self, entity: str, project: str, sweep_id: str) -> SweepInfo: ...
+
+    def iter_run_snapshots(
+        self, entity: str, project: str, *, sweep_id: str | None = None, run_ids: Sequence[str] | None = None
+    ) -> Iterator[RunSnapshot]: ...
+
+    def sweep_url(self, entity: str, project: str, sweep_id: str) -> str: ...
+
+    def set_sweep_state(self, entity: str, project: str, sweep_id: str, state: str) -> str: ...
 
     def console_lines(self, ref: RunRef) -> Iterator[str]:
         """The run's terminal output, oldest line first."""
@@ -231,10 +277,26 @@ class WandbApiClient:
             with self._lock:
                 run = self._runs.get(ref)
             if run is None:
-                run = self._api.run(ref.path)
+                run = self._load_run_object(ref)
                 with self._lock:
                     self._runs[ref] = run
         return run
+
+    def _load_run_object(self, ref: RunRef):
+        """Construct `public.Run` directly with explicit `(entity, project, id)` for real W&B `Api`
+        instances so project names like `sweeps` or `runs` are never corrupted by `Api._parse_path`."""
+        if type(self._api).__module__.startswith("wandb.") and hasattr(self._api, "_service_api"):
+            from wandb.apis import public
+
+            return public.Run(
+                self._api._service_api,
+                ref.entity,
+                ref.project,
+                ref.id,
+                lazy=False,
+                api_key=self._api_key,
+            )
+        return self._api.run(ref.path)
 
     def list_entities(self) -> list[str]:
         viewer = self._api.viewer  # raises ValueError on an invalid key
@@ -281,16 +343,143 @@ class WandbApiClient:
             f"{entity}/{project}", order="-created_at", per_page=RUNS_PER_PAGE
         )
         for run in runs:
-            yield RunInfo(
-                run.id,
-                run.name,
-                getattr(run, "state", "") or "",
-                getattr(run, "heartbeat_at", "") or "",
-                getattr(run, "created_at", "") or "",
-                getattr(run, "group", "") or "",
-                tuple(getattr(run, "tags", None) or ()),
-                getattr(run, "notes", "") or "",
-            )
+            yield self._run_info_from_obj(run)
+
+    @staticmethod
+    def _run_info_from_obj(run: Any) -> RunInfo:
+        attrs = getattr(run, "_attrs", None) or {}
+        sweep_id = getattr(run, "sweep_name", None) or attrs.get("sweepName") or ""
+        return RunInfo(
+            run.id,
+            run.name,
+            getattr(run, "state", "") or "",
+            getattr(run, "heartbeat_at", "") or "",
+            getattr(run, "created_at", "") or "",
+            getattr(run, "group", "") or "",
+            tuple(getattr(run, "tags", None) or ()),
+            getattr(run, "notes", "") or "",
+            str(sweep_id),
+        )
+
+    def iter_sweeps(self, entity: str, project: str) -> Iterator[SweepInfo]:
+        """All sweeps in a project (one GraphQL request per page, no per-sweep reloads), newest first."""
+        nodes: list[dict[str, Any]] = []
+        cursor = None
+        service_api = self._api._service_api
+        try:
+            from wandb.apis._generated import GET_SWEEPS_GQL
+
+            query = GET_SWEEPS_GQL
+        except Exception:
+            query = GET_SWEEPS_FALLBACK_GQL
+        use_filters = True
+        while True:
+            variables: dict[str, Any] = {
+                "entity": entity,
+                "project": project,
+                "cursor": cursor,
+                "perPage": SWEEPS_PER_PAGE,
+            }
+            if use_filters:
+                variables["filters"] = "{}"
+            try:
+                data = service_api.execute_graphql(query, variables)
+            except Exception:
+                if use_filters:
+                    use_filters = False
+                    query = GET_SWEEPS_FALLBACK_GQL
+                    continue
+                raise
+            proj = (data or {}).get("project") or {}
+            sweeps = proj.get("sweeps") or {}
+            edges = sweeps.get("edges") or []
+            nodes.extend(edge["node"] for edge in edges if isinstance(edge, dict) and isinstance(edge.get("node"), dict))
+            page = sweeps.get("pageInfo") or {}
+            if not page.get("hasNextPage"):
+                break
+            cursor = page.get("endCursor")
+        parsed = [parse_sweep_node(n) for n in nodes]
+        parsed.sort(key=lambda s: (parse_time(s.updated_at or s.created_at) or datetime.min, s.id), reverse=True)
+        return iter(parsed)
+
+    def sweep_details(self, entity: str, project: str, sweep_id: str) -> SweepInfo:
+        """Fetch a single sweep by explicit `(entity, project, sweep_id)` (avoids `Api._parse_path`)."""
+        service_api = self._api._service_api
+        variables = {"entity": entity, "project": project, "name": sweep_id}
+        try:
+            from wandb.apis._generated import GET_SWEEP_GQL, GET_SWEEP_LEGACY_GQL
+        except Exception:
+            GET_SWEEP_GQL, GET_SWEEP_LEGACY_GQL = GET_SWEEP_FALLBACK_GQL, GET_SWEEP_FALLBACK_GQL
+        try:
+            data = service_api.execute_graphql(GET_SWEEP_GQL, variables)
+        except Exception:
+            data = service_api.execute_graphql(GET_SWEEP_LEGACY_GQL, variables)
+        node = ((data or {}).get("project") or {}).get("sweep")
+        if not node:
+            raise ValueError(f"Sweep {entity}/{project}/{sweep_id} not found")
+        return parse_sweep_node(node)
+
+    def iter_run_snapshots(
+        self, entity: str, project: str, *, sweep_id: str | None = None, run_ids: Sequence[str] | None = None
+    ) -> Iterator[RunSnapshot]:
+        """Bulk-fetch runs with full `config` and `summaryMetrics` using `lazy=False` (1 request per page)."""
+        self._forget_run_listings(f"{entity}/{project}")
+        from wandb.apis import public
+
+        service_api = self._api._service_api
+        if run_ids is not None:
+            ids = list(dict.fromkeys(run_ids))
+            if not ids:
+                return
+            chunks = [ids[i : i + RUN_SNAPSHOT_BATCH] for i in range(0, len(ids), RUN_SNAPSHOT_BATCH)]
+            for chunk in chunks:
+                clauses: list[dict[str, Any]] = [{"name": {"$in": chunk}}]
+                if sweep_id:
+                    clauses.append({"sweep": sweep_id})
+                filters: dict[str, Any] = clauses[0] if len(clauses) == 1 else {"$and": clauses}
+                runs = public.Runs(
+                    service_api, entity, project, filters=filters, order="-created_at",
+                    per_page=RUNS_PER_PAGE, lazy=False, api_key=self._api_key,
+                )
+                for run in runs:
+                    yield self._snapshot_from_run(run)
+            return
+        filters = {"$and": [{"sweep": sweep_id}]} if sweep_id else {}
+        runs = public.Runs(
+            service_api, entity, project, filters=filters, order="-created_at",
+            per_page=RUNS_PER_PAGE, lazy=False, api_key=self._api_key,
+        )
+        for run in runs:
+            yield self._snapshot_from_run(run)
+
+    @classmethod
+    def _snapshot_from_run(cls, run: Any) -> RunSnapshot:
+        info = cls._run_info_from_obj(run)
+        raw_cfg = getattr(run, "config", None)
+        cfg = dict(raw_cfg) if isinstance(raw_cfg, dict) else {}
+        raw_summary = getattr(run, "summary_metrics", None)
+        metrics = numeric_values(raw_summary) if isinstance(raw_summary, dict) else {}
+        return RunSnapshot(info, cfg, metrics)
+
+    def sweep_url(self, entity: str, project: str, sweep_id: str) -> str:
+        app_url = str(getattr(self._api._service_api, "app_url", "https://wandb.ai")).rstrip("/")
+        return f"{app_url}/{quote_plus(entity)}/{quote_plus(project)}/sweeps/{quote_plus(sweep_id)}"
+
+    def set_sweep_state(self, entity: str, project: str, sweep_id: str, state: str) -> str:
+        """Transition a sweep to PAUSED, RUNNING, or CANCELED via minimal `upsertSweep` mutation."""
+        info = self.sweep_details(entity, project, sweep_id)
+        target = validate_sweep_state_transition(info.state, state)
+        data = self._api._service_api.execute_graphql(
+            UPSERT_SWEEP_STATE_GQL,
+            {
+                "id": info.storage_id or info.id,
+                "state": target,
+                "entityName": entity,
+                "projectName": project,
+            },
+        )
+        returned = (((data or {}).get("upsertSweep") or {}).get("sweep") or {}).get("state")
+        return str(returned or target).upper()
 
     def _forget_run_listings(self, path: str) -> None:
         """`Api.runs()` memoizes each listing, with the pages it has already fetched, by path, filters
@@ -391,6 +580,7 @@ class WandbApiClient:
             a.get("group") or "",
             tuple(a.get("tags") or ()),
             a.get("notes") or "",
+            str(a.get("sweepName") or ""),
         )
 
     def run_metadata(self, ref: RunRef) -> RunMetadata:

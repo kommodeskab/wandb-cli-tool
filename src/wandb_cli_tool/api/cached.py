@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Sequence
 
 from ..series import Point
 from ..audio import AudioInfo
@@ -13,7 +13,7 @@ from ..tables import TableData, TableInfo
 from .cache import DiskCache
 from .client import WandbClient
 from .copy_run import CopyJob
-from .models import CopyEstimate, FileInfo, ProjectInfo, RunInfo, RunMetadata, RunRef
+from .models import CopyEstimate, FileInfo, ProjectInfo, RunInfo, RunMetadata, RunRef, RunSnapshot, SweepInfo
 
 NAMESPACE = "run"
 
@@ -37,6 +37,29 @@ class CachedClient:
 
     def iter_runs(self, entity: str, project: str) -> Iterator[RunInfo]:
         return self._inner.iter_runs(entity, project)
+
+    def iter_sweeps(self, entity: str, project: str) -> Iterator[SweepInfo]:
+        return self._inner.iter_sweeps(entity, project)
+
+    def sweep_details(self, entity: str, project: str, sweep_id: str) -> SweepInfo:
+        return self._inner.sweep_details(entity, project, sweep_id)
+
+    def iter_run_snapshots(
+        self, entity: str, project: str, *, sweep_id: str | None = None, run_ids: Sequence[str] | None = None
+    ) -> Iterator[RunSnapshot]:
+        for snap in self._inner.iter_run_snapshots(entity, project, sweep_id=sweep_id, run_ids=run_ids):
+            if snap.info.version is not None:
+                ref = RunRef(entity, project, snap.info.id, snap.info.version)
+                self._cache.set(NAMESPACE, f"{ref.path}@{ref.version}:config", snap.config)
+                self._cache.set(NAMESPACE, f"{ref.path}@{ref.version}:keys", sorted(snap.metrics))
+                self._cache.set(NAMESPACE, f"{ref.path}@{ref.version}:values", snap.metrics)
+            yield snap
+
+    def sweep_url(self, entity: str, project: str, sweep_id: str) -> str:
+        return self._inner.sweep_url(entity, project, sweep_id)
+
+    def set_sweep_state(self, entity: str, project: str, sweep_id: str, state: str) -> str:
+        return self._inner.set_sweep_state(entity, project, sweep_id, state)
 
     def console_lines(self, ref: RunRef) -> Iterator[str]:
         return self._inner.console_lines(ref)

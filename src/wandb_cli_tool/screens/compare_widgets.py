@@ -4,12 +4,14 @@ bars (one per run) for each metric. A plot whose runs all logged a single value 
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Mapping, Sequence
 
 from rich.align import Align
 from rich.console import RenderableType
 from rich.text import Text
+from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
@@ -18,7 +20,7 @@ from textual.widgets import DataTable, Static
 from textual_plotext import PlotextPlot
 
 from ..barchart import layout_bars
-from ..charts import axis_label
+from ..charts import WALL_TIME, axis_label
 from ..compare import MAX_COMPARE_ROWS, CompareChart, latest, merge_tables, nearest_step, union_steps
 from ..images import IMAGE_ERRORS, ImageSeries, ImageStep, StepCursor
 from ..imageview import ImageViewport
@@ -27,12 +29,14 @@ from ..plain import plain, plain_title
 from ..series import Point, downsample_points, prepare_points
 from ..tables import TableData
 from .chart_widgets import (
-    CHART_CLASS, DEBOUNCE, FULL_PLOT_MAX_POINTS, NOTE_HEIGHT, PLOT_HEIGHT, PLOT_MAX_POINTS,
-    CachedPlotextPlot, StepSlider, _NAV_BINDINGS, apply_axis_options, is_dark, note_renderable,
-    draw_value_lines, plot_note, plot_series, table_height,
+    CHART_CLASS, DEBOUNCE, FULL_PLOT_MAX_POINTS, HIRES_PLOT_MAX_POINTS, NOTE_HEIGHT, PLOT_HEIGHT,
+    PLOT_HIRES_HEIGHT, PLOT_MAX_POINTS, CachedPlotextPlot, StepSlider, _NAV_BINDINGS,
+    apply_axis_options, is_dark, note_renderable, draw_value_lines, plot_note, plot_series,
+    table_height,
 )
 from .audio_widgets import AudioPlayerView, play_label, toggle_playback
 from .chart_viewer import ChartViewerScreen
+from .hires_mixin import HiresMixin
 from .image_viewer import ImageViewerScreen, ZoomableImage
 
 Group = tuple[str, Sequence["float | None"]]  # a metric and its value in each run (None = no value)
@@ -244,43 +248,122 @@ class CompareBarPlotView(CompareBase, CachedPlotextPlot):
         self._changed()
 
 
-class ComparePlotView(CompareBase, CachedPlotextPlot):
-    """One metric's curves, one per run, overlaid. If every run logged a single value it becomes bars."""
+class ComparePlotView(HiresMixin, CompareBase, CachedPlotextPlot):
+    """One metric's curves, one per run, overlaid. If every run logged a single value it becomes bars.
+    Press `h` to toggle high-resolution Pillow image rendering."""
 
     can_focus = True
-    BINDINGS = [Binding("enter", "open_chart", "Open plot"), *_NAV_BINDINGS]
+    BINDINGS = [
+        Binding("enter", "open_chart", "Open plot"),
+        Binding("h", "toggle_hires", "High-res"),
+        *_NAV_BINDINGS,
+    ]
     DEFAULT_CSS = """
     ComparePlotView { height: 20; border: round $primary; margin-bottom: 1; }
     ComparePlotView:focus { border: round $accent; }
+    ComparePlotView #hires-img { display: none; width: 1fr; height: 1fr; }
     """
+
+    class SpecChanged(Message):
+        """Posted when the user toggles high-res rendering so the layout can persist it."""
+
+        def __init__(self, view: "ComparePlotView", spec) -> None:
+            super().__init__()
+            self.view = view
+            self.spec = spec
 
     def __init__(
         self, chart: CompareChart, index: int, run_labels: Sequence[str], *, full_screen: bool = False
     ) -> None:
         super().__init__()
         self._init_compare(chart, index, run_labels)
+        self._init_hires()
         self.full_screen = full_screen
         self.border_subtitle = self.border_subtitle or "loading…"
         self.bars: list[Group] | None = None  # set when every run has a single value
         self.note: str | None = None
         self._series: dict[int, list[Point]] | None = None
         self._single = False
+        self._did_mount = False
+        self._hires_data = None
+        self._pending_hires = False
         if full_screen:
             self.can_focus = False
             self.add_class("viewer-full")
 
+    def compose(self) -> ComposeResult:
+        yield ZoomableImage(interactive=False, id="hires-img")
+
+    def on_mount(self) -> None:
+        self._did_mount = True
+        if self._pending_hires and self._hires_active():
+            self._pending_hires = False
+            self._schedule_hires_render()
+
+    def on_resize(self) -> None:
+        self._handle_hires_resize()
+
+    @property
+    def _is_hires(self) -> bool:
+        return bool(self.spec and self.spec.hires)
+
+    def _hires_active(self) -> bool:
+        return bool(self._is_hires and self._series is not None and not self._single and self.note is None)
+
+    def _hires_payload(self):
+        return self._hires_data
+
+    def _hires_render_pil(self, payload, width_px: int, height_px: int, dark: bool, bg_rgb, *, cell_h: float = 20.0):
+        from ..parallel_hires import render_line_plot_pil
+
+        series, x_lbl, y_lbl, opts, x_is_wt, legend_items = payload
+        return render_line_plot_pil(
+            series, x_lbl, opts, width_px, height_px,
+            y_label=y_lbl, x_is_walltime=x_is_wt, legend_items=legend_items,
+            cell_h=cell_h, dark=dark, bg_rgb=bg_rgb,
+        )
+
+    def _hires_on_error(self, message: str) -> None:
+        self.show_unavailable(message)
+
+    def _set_hires_visible(self, visible: bool) -> None:
+        img = self._hires_img_widget()
+        if img is not None:
+            img.display = visible
+
+    def set_spec_hires(self, spec) -> None:
+        self.spec = spec
+        self.chart = replace(self.chart, source=spec)
+        self.refresh_bindings()
+        if self._series is not None:
+            self.show(self._series, self._single)
+
+    def toggle_state(self, action: str) -> bool | None:
+        return self._is_hires if action == "toggle_hires" else None
+
+    def action_toggle_hires(self) -> None:
+        if self.full_screen or self.spec is None:
+            return
+        new_spec = replace(self.spec, hires=not self.spec.hires)
+        self.set_spec_hires(new_spec)
+        self.post_message(self.SpecChanged(self, new_spec))
+
     def check_action(self, action: str, parameters: tuple) -> bool | None:
         if action == "open_chart":
             return not self.full_screen and self._series is not None and self.note is None
+        if action == "toggle_hires":
+            return not self.full_screen and self.spec is not None and self._series is not None and not self._single and self.note is None
         return True
 
     def action_open_chart(self) -> None:
         if self.full_screen or self._series is None or self.note is not None:
             return
-        full = ComparePlotView(self.chart, 0, self.run_labels, full_screen=True)
-        series, single = self._series, self._single
         legend = list(zip(self.run_labels, self._colors()))
         sub = f"in “{self.chart.subtitle}”" if self.chart.subtitle else ""
+        if self._hires_active() and self._open_hires_viewer(self.chart.title, sub, legend=legend):
+            return
+        full = ComparePlotView(self.chart, 0, self.run_labels, full_screen=True)
+        series, single = self._series, self._single
         self.app.push_screen(
             ChartViewerScreen(
                 full, title=self.chart.title, subtitle=sub, legend=legend, populate=lambda: full.show(series, single)
@@ -292,9 +375,15 @@ class ComparePlotView(CompareBase, CachedPlotextPlot):
             return note_renderable(self.note)
         if self.bars is not None:
             return render_grouped_bars(self.bars, self._colors(), max(self.content_size.width, 20))
+        if self._hires_active():
+            return ""
         return self._render_plot()
 
     def show_unavailable(self, message: str) -> None:
+        self._reset_hires_state()
+        self._hires_data = None
+        self._pending_hires = False
+        self._set_hires_visible(False)
         self.note, self.bars, self._series = message, None, None
         if not self.full_screen:
             self.styles.height = NOTE_HEIGHT
@@ -314,6 +403,10 @@ class ComparePlotView(CompareBase, CachedPlotextPlot):
         missing = [self.run_labels[i] for i in range(len(self.run_labels)) if not series.get(i)]
         note = f"  ·  no data: {', '.join(missing)}" if missing else ""
         if single:  # one number per run: a bar each, not a line
+            self._reset_hires_state()
+            self._hires_data = None
+            self._pending_hires = False
+            self._set_hires_visible(False)
             self.bars = [(chart.title, [latest(series.get(i, [])) for i in range(len(self.run_labels))])]
             if self.full_screen:
                 self.styles.padding = (1, 2)
@@ -326,12 +419,10 @@ class ComparePlotView(CompareBase, CachedPlotextPlot):
                 self.refresh_bindings()
             return
         self.bars = None
-        if not self.full_screen:
-            self.styles.height = PLOT_HEIGHT
         colors = self._colors()
-        limit = FULL_PLOT_MAX_POINTS if self.full_screen else PLOT_MAX_POINTS
         dropped, drawn, drawn_x = 0, [], []
         prepared = []
+        limit = HIRES_PLOT_MAX_POINTS if self._is_hires else (FULL_PLOT_MAX_POINTS if self.full_screen else PLOT_MAX_POINTS)
         for i, points in sorted(series.items()):
             points, gone = prepare_points(points, chart.opts)  # smoothing / log axes, per run
             dropped += gone
@@ -339,17 +430,50 @@ class ComparePlotView(CompareBase, CachedPlotextPlot):
                 drawn += [p[1] for p in points]
                 drawn_x += [p[0] for p in points]
                 prepared.append((i, downsample_points(points, limit)))
+        x_lbl = chart.opts.xlabel or axis_label(chart.x)
+        y_lbl = chart.opts.ylabel
+        hires_tag = "  ·  high-res" if self._is_hires else ""
+        self.border_subtitle = plain_title(f"x: {x_lbl}{plot_note(chart.opts, dropped)}{note}{hires_tag}")
+        if self._is_hires:
+            if not self.full_screen:
+                self.styles.height = PLOT_HIRES_HEIGHT
+            ordered = sorted(prepared, key=lambda item: len(item[1]) == 1)
+            pil_series = [(colors[i], shown) for i, shown in ordered]
+            legend_items = [(colors[i], self.run_labels[i]) for i, _ in prepared] if len(self.run_labels) > 1 else ()
+            self._hires_data = (pil_series, x_lbl, y_lbl, chart.opts, chart.x == WALL_TIME, legend_items)
+            self._set_hires_visible(True)
+            self._last_hires_req = None
+            if self._hires_is_live():
+                self._pending_hires = False
+                self._schedule_hires_render()
+            else:
+                self._pending_hires = True
+            self._invalidate_plot()
+            self.refresh()
+            if self.is_attached and self.has_focus_within:
+                self.refresh_bindings()
+            return
+        self._reset_hires_state()
+        self._hires_data = None
+        self._pending_hires = False
+        self._set_hires_visible(False)
+        if not self.full_screen:
+            self.styles.height = PLOT_HEIGHT
         for i, shown in sorted(prepared, key=lambda item: len(item[1]) == 1):  # lone points on top
             plot_series(plt, shown, colors[i])
-        plt.xlabel(axis_label(chart.x))
+        plt.xlabel(x_lbl)
+        self.y_axis_title = y_lbl
         apply_axis_options(plt, chart.opts, drawn, drawn_x)
-        self.border_subtitle = plain_title(f"x: {axis_label(chart.x)}{plot_note(chart.opts, dropped)}{note}")
         self._invalidate_plot()
         self.refresh()
         if self.is_attached and self.has_focus_within:
             self.refresh_bindings()
 
     def fail(self, message: str) -> None:
+        self._reset_hires_state()
+        self._hires_data = None
+        self._pending_hires = False
+        self._set_hires_visible(False)
         self.bars = None
         self._series = None
         self.plt.clear_figure()
@@ -1066,3 +1190,28 @@ class CompareAudioView(CompareBase, Vertical):
         if self.cursor.jump(event.index):
             self.sub = 0
             self._sync()
+
+
+# ---- cross-run plots (Parallel Coordinates, Scatter, PCA) ---------------------------------------
+from .cross_widgets import PCAPlotView, ParallelCoordsView, ScatterPlotView
+
+
+class CompareParallelView(CompareBase, ParallelCoordsView):
+    def __init__(self, chart: CompareChart, index: int, run_labels: Sequence[str]) -> None:
+        assert chart.source is not None
+        ParallelCoordsView.__init__(self, chart.source, index)
+        self._init_compare(chart, index, run_labels)
+
+
+class CompareScatterView(CompareBase, ScatterPlotView):
+    def __init__(self, chart: CompareChart, index: int, run_labels: Sequence[str]) -> None:
+        assert chart.source is not None
+        ScatterPlotView.__init__(self, chart.source, index)
+        self._init_compare(chart, index, run_labels)
+
+
+class ComparePCAView(CompareBase, PCAPlotView):
+    def __init__(self, chart: CompareChart, index: int, run_labels: Sequence[str]) -> None:
+        assert chart.source is not None
+        PCAPlotView.__init__(self, chart.source, index)
+        self._init_compare(chart, index, run_labels)

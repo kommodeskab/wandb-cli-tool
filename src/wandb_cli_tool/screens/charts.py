@@ -19,7 +19,7 @@ from textual.widgets.option_list import Option
 from ..api import RunRef
 from ..audio import AudioInfo
 from ..charts import (
-    AUDIO, BAR, IMAGE, PLOT, RUNTIME, STEP, TABLE, WALL_TIME, ChartLayout, ChartSpec, Panel, axis_label, build_panels,
+    AUDIO, BAR, CROSS_KINDS, IMAGE, PLOT, RUNTIME, STEP, TABLE, WALL_TIME, ChartLayout, ChartSpec, Panel, axis_label, build_panels,
 )
 from ..images import ImageInfo, ImageSeries, ImageStep
 from ..imageview import FrameRequest
@@ -440,6 +440,8 @@ class ChartsPane(ChartEditing, Vertical):
         waiting: list[ChartView] = []
         needed: dict[str, list[str]] = {}  # x-axis -> metrics to fetch, in chart order
         for view in views:
+            if view.spec.kind in CROSS_KINDS:
+                continue
             if view.spec.kind != PLOT:
                 self._load_view(view, quiet)
                 continue
@@ -659,6 +661,12 @@ class ChartsPane(ChartEditing, Vertical):
         current = self.screen.focused
         here = stops.index(current) if current in stops else 0
         stops[(here + delta) % len(stops)].focus()
+
+    def on_chart_view_spec_changed(self, event: ChartView.SpecChanged) -> None:
+        event.stop()
+        if self.chart_layout is not None and 0 <= event.view.index < len(self.panels[self.selected].charts):
+            self.chart_layout.set_chart(self.selected, event.view.index, event.spec)
+            self._save_layout()
 
     def action_focus_panels(self) -> None:
         self.query_one("#panels", OptionList).focus()

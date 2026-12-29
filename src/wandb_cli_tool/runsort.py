@@ -24,14 +24,15 @@ SORT_COLUMNS: tuple[tuple[str, str], ...] = (
     ("tags", "Tags"),
     ("note", "Note"),
     ("id", "ID"),
+    ("sweep", "Sweep"),
 )
 COLUMN_LABELS = dict(SORT_COLUMNS)
 # The runs table's column headers -> sort column (clicking a header sorts by it)
 HEADER_TO_COLUMN = {
     "Run": "name", "Status": "status", "Started": "started", "Run time": "runtime",
-    "Group": "group", "Tags": "tags", "Note": "note", "ID": "id",
+    "Group": "group", "Tags": "tags", "Note": "note", "ID": "id", "Sweep": "sweep",
 }
-SORT_FIELDS = ("name", "status", "started", "runtime", "group", "tags", "note", "id", "activity")  # order in Item.sort
+SORT_FIELDS = ("name", "status", "started", "runtime", "group", "tags", "note", "id", "activity", "sweep")  # order in Item.sort
 # Columns whose natural first direction is "largest / newest first"
 DEFAULT_DESCENDING = frozenset({"activity", "started", "runtime"})
 STATUS_ORDER = {"running": 0, "pending": 1, "finished": 2, "failed": 3, "crashed": 4, "killed": 5}

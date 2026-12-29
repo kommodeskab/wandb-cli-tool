@@ -46,7 +46,8 @@ def test_widget_bindings_that_call_the_screen_exist_on_every_screen_that_shows_t
     """`screen.focus_chart` and `screen.focus_panels` (chart widgets) need those actions on the screens."""
     from wandb_cli_tool.screens.compare import CompareScreen
     from wandb_cli_tool.screens.run import RunScreen
+    from wandb_cli_tool.screens.sweep import SweepScreen
 
-    for screen in (RunScreen, CompareScreen):
+    for screen in (RunScreen, CompareScreen, SweepScreen):
         for action in ("focus_chart", "focus_panels", "cycle_focus"):
             assert hasattr(screen, f"action_{action}"), (screen.__name__, action)
